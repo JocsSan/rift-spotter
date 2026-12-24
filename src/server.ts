@@ -12,7 +12,7 @@ import { LiveClientMonitorService } from './services/liveClientMonitor.js';
 import { type DemoScenarioName, getDemoScenario } from './services/mockScenarios.js';
 import { OpggMetaService } from './services/opggMetaService.js';
 import { PatchSyncService } from './services/patchSync.js';
-import { PlayerStatsSyncService } from './services/playerStatsSync.js';
+import { buildMacroCoachReport, PlayerStatsSyncService } from './services/playerStatsSync.js';
 import { ProfileStoreService } from './services/profileStore.js';
 import { TtsService } from './services/ttsService.js';
 import type {
@@ -366,6 +366,10 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
   app.get('/api/home', (_req, res) => {
     res.json(buildHomeDashboard(patchService, playerStats, opggService));
+  });
+
+  app.get('/api/macro-coach', (_req, res) => {
+    res.json(buildMacroCoachReport(playerStats.getSnapshot()));
   });
 
   app.post('/api/player/sync', async (_req, res) => {

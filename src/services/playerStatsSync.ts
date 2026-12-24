@@ -15,11 +15,44 @@ export interface PlayerChampionPersonalStats {
   avgKda: string | null;
 }
 
+export interface AccountMacroMetrics {
+  totalGames: number;
+  overallWinratePct: number;
+  avgCsPerMin: number;
+  avgVisionPerMin: number;
+  avgDeaths: number;
+  avgGoldPerMin: number;
+  avgTurretDamage: number;
+  avgObjectiveDamage: number;
+}
+
+export interface LastMatchSummary {
+  championName: string;
+  win: boolean;
+  kills: number;
+  deaths: number;
+  assists: number;
+  csPerMin: number;
+  visionPerMin: number;
+  durationMin: number;
+  takeaways: string[];
+}
+
+export interface MacroCoachReport {
+  hasData: boolean;
+  metrics: AccountMacroMetrics | null;
+  strengths: Array<{ title: string; detail: string }>;
+  improvements: Array<{ title: string; detail: string }>;
+  lastMatch: LastMatchSummary | null;
+}
+
 export interface PlayerAccountStatsSnapshot {
   summonerName: string;
   puuid: string;
   syncedAt: string;
   champions: Record<string, PlayerChampionPersonalStats>;
+  macroMetrics?: AccountMacroMetrics;
+  lastMatch?: LastMatchSummary | null;
 }
 
 interface RawMasteryEntry {
@@ -41,6 +74,12 @@ interface RawMatchHistoryPage {
           kills?: number;
           deaths?: number;
           assists?: number;
+          totalMinionsKilled?: number;
+          neutralMinionsKilled?: number;
+          visionScore?: number;
+          goldEarned?: number;
+          damageDealtToTurrets?: number;
+          damageDealtToObjectives?: number;
         };
       }>;
     }>;
@@ -118,6 +157,15 @@ export class PlayerStatsSyncService {
 
       const recentAgg = new Map<number, { games: number; wins: number; k: number; d: number; a: number }>();
       const seenGameCount = new Set<string>();
+      let macroGames = 0;
+      let macroWins = 0;
+      let sumCsPerMin = 0;
+      let sumVisionPerMin = 0;
+      let sumDeaths = 0;
+      let sumGoldPerMin = 0;
+      let sumTurretDmg = 0;
+      let sumObjDmg = 0;
+      let lastMatch: LastMatchSummary | null = null;
 
       for (const page of pages) {
         for (const g of page?.games?.games ?? []) {
@@ -141,6 +189,45 @@ export class PlayerStatsSyncService {
           cur.d += p.stats?.deaths ?? 0;
           cur.a += p.stats?.assists ?? 0;
           recentAgg.set(p.championId, cur);
+
+          const durMin = Math.max(5, (g.gameDuration ?? 1800) / 60);
+          const csTotal = (p.stats?.totalMinionsKilled ?? 0) + (p.stats?.neutralMinionsKilled ?? 0);
+          const csPm = csTotal / durMin;
+          const visPm = (p.stats?.visionScore ?? 0) / durMin;
+          const goldPm = (p.stats?.goldEarned ?? 0) / durMin;
+          const kills = p.stats?.kills ?? 0;
+          const deaths = p.stats?.deaths ?? 0;
+          const assists = p.stats?.assists ?? 0;
+
+          macroGames += 1;
+          if (p.stats?.win) macroWins += 1;
+          sumCsPerMin += csPm;
+          sumVisionPerMin += visPm;
+          sumDeaths += deaths;
+          sumGoldPerMin += goldPm;
+          sumTurretDmg += p.stats?.damageDealtToTurrets ?? 0;
+          sumObjDmg += p.stats?.damageDealtToObjectives ?? 0;
+
+          if (!lastMatch) {
+            const cMeta = this.patchService.getChampionByNumericId(p.championId);
+            const takeaways: string[] = [];
+            if (deaths >= 7) takeaways.push(`Muertes altas (${deaths}): revisa tus backs y respeto al jungla rival.`);
+            if (csPm < 5.5 && mode === 'CLASSIC') takeaways.push(`Farmeo bajo (${csPm.toFixed(1)} CS/m): prioriza oleadas laterales entre objetivos.`);
+            if (visPm < 0.7 && mode === 'CLASSIC') takeaways.push(`Visión baja (${visPm.toFixed(2)}/m): compra más Wards de Control antes de Dragón/Barón.`);
+            if (takeaways.length === 0) takeaways.push('Partida sólida en muertes, ritmo de farmeo y presencia en mapa.');
+
+            lastMatch = {
+              championName: cMeta?.name ?? `Champ#${p.championId}`,
+              win: Boolean(p.stats?.win),
+              kills,
+              deaths,
+              assists,
+              csPerMin: Number(csPm.toFixed(1)),
+              visionPerMin: Number(visPm.toFixed(2)),
+              durationMin: Math.round(durMin),
+              takeaways,
+            };
+          }
         }
       }
 
@@ -181,11 +268,27 @@ export class PlayerStatsSyncService {
         };
       }
 
+      const macroMetrics: AccountMacroMetrics | undefined =
+        macroGames > 0
+          ? {
+              totalGames: macroGames,
+              overallWinratePct: Math.round((macroWins / macroGames) * 100),
+              avgCsPerMin: Number((sumCsPerMin / macroGames).toFixed(1)),
+              avgVisionPerMin: Number((sumVisionPerMin / macroGames).toFixed(2)),
+              avgDeaths: Number((sumDeaths / macroGames).toFixed(1)),
+              avgGoldPerMin: Math.round(sumGoldPerMin / macroGames),
+              avgTurretDamage: Math.round(sumTurretDmg / macroGames),
+              avgObjectiveDamage: Math.round(sumObjDmg / macroGames),
+            }
+          : undefined;
+
       this.snapshot = {
         summonerName: summoner.gameName || summoner.displayName || 'Jugador',
         puuid: summoner.puuid,
         syncedAt: new Date().toISOString(),
         champions: championsMap,
+        macroMetrics,
+        lastMatch,
       };
       this.lastSyncAt = Date.now();
 
@@ -196,4 +299,83 @@ export class PlayerStatsSyncService {
       return this.snapshot;
     }
   }
+}
+
+export function buildMacroCoachReport(snapshot: PlayerAccountStatsSnapshot | null): MacroCoachReport {
+  const m = snapshot?.macroMetrics ?? null;
+  if (!m || m.totalGames === 0) {
+    return {
+      hasData: false,
+      metrics: null,
+      strengths: [],
+      improvements: [],
+      lastMatch: snapshot?.lastMatch ?? null,
+    };
+  }
+
+  const strengths: Array<{ title: string; detail: string }> = [];
+  const improvements: Array<{ title: string; detail: string }> = [];
+
+  if (m.avgDeaths <= 4.8) {
+    strengths.push({
+      title: 'Excelente supervivencia',
+      detail: `Promedias solo ${m.avgDeaths} muertes por partida, evitando regalar bounties.`,
+    });
+  } else if (m.avgDeaths >= 6.2) {
+    improvements.push({
+      title: 'Reducir muertes innecesarias',
+      detail: `Promedias ${m.avgDeaths} muertes/partida. Respeta el radar de jungla y backea con ventaja.`,
+    });
+  }
+
+  if (m.avgCsPerMin >= 6.5) {
+    strengths.push({
+      title: 'Buen ritmo de farmeo',
+      detail: `${m.avgCsPerMin} CS/min te garantiza llegar a tiempo a tus picos de 2-3 ítems.`,
+    });
+  } else if (m.avgCsPerMin < 5.5) {
+    improvements.push({
+      title: 'Subir CS/min en mid-game',
+      detail: `Tu promedio es ${m.avgCsPerMin} CS/min. Recoge oleadas laterales antes de agrupar.`,
+    });
+  }
+
+  if (m.avgVisionPerMin >= 1.0) {
+    strengths.push({
+      title: 'Control de visión sólido',
+      detail: `${m.avgVisionPerMin} visión/min facilita asegurar Dragones y Barones sin facecheck.`,
+    });
+  } else if (m.avgVisionPerMin < 0.75) {
+    improvements.push({
+      title: 'Mejorar visión alrededor de objetivos',
+      detail: `${m.avgVisionPerMin} visión/min es bajo. Planta visión 45s antes de cada objetivo épico.`,
+    });
+  }
+
+  if (m.avgTurretDamage >= 3200) {
+    strengths.push({
+      title: 'Conversión de ventaja en torres',
+      detail: `${m.avgTurretDamage} daño promedio a estructuras acelera el cierre de partidas.`,
+    });
+  } else if (m.avgTurretDamage < 1600) {
+    improvements.push({
+      title: 'Convertir kills en torres',
+      detail: `Solo ${m.avgTurretDamage} daño a torres/partida. Tras ganar pelea, golpea placas o T1/T2.`,
+    });
+  }
+
+  if (m.overallWinratePct >= 53) {
+    strengths.push({
+      title: 'Tendencia positiva de escalada',
+      detail: `${m.overallWinratePct}% WR en tus últimas ${m.totalGames} partidas.`,
+    });
+  }
+
+  return {
+    hasData: true,
+    metrics: m,
+    strengths: strengths.slice(0, 3),
+    improvements: improvements.slice(0, 3),
+    lastMatch: snapshot?.lastMatch ?? null,
+  };
 }

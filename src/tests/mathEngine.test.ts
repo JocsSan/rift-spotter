@@ -945,5 +945,44 @@ test('Matchup Plan by Level: generates lv1to3, lv6Spike, firstItemSpike, and key
   assert.ok(snap.matchupPlan!.keyThreatTip.length > 10);
 });
 
+test('AI Macro Coach: buildMacroCoachReport identifies Top 3 strengths and Top 3 improvement areas', async () => {
+  const { buildMacroCoachReport } = await import('../services/playerStatsSync.js');
+  const report = buildMacroCoachReport({
+    summonerName: 'Tester',
+    puuid: 'puuid-1',
+    syncedAt: new Date().toISOString(),
+    champions: {},
+    macroMetrics: {
+      totalGames: 25,
+      overallWinratePct: 56,
+      avgCsPerMin: 7.1,
+      avgVisionPerMin: 0.55,
+      avgDeaths: 6.8,
+      avgGoldPerMin: 410,
+      avgTurretDamage: 1200,
+      avgObjectiveDamage: 9000,
+    },
+    lastMatch: {
+      championName: 'Viego',
+      win: true,
+      kills: 8,
+      deaths: 7,
+      assists: 9,
+      csPerMin: 6.8,
+      visionPerMin: 0.6,
+      durationMin: 31,
+      takeaways: ['Muertes altas (7): revisa tus backs y respeto al jungla rival.'],
+    },
+  });
+
+  assert.equal(report.hasData, true);
+  assert.ok(report.strengths.some((s) => s.title.includes('farmeo')));
+  assert.ok(report.improvements.some((i) => i.title.includes('muertes')));
+  assert.ok(report.improvements.some((i) => i.title.includes('visión')));
+  assert.ok(report.improvements.some((i) => i.title.includes('torres')));
+  assert.equal(report.lastMatch?.championName, 'Viego');
+});
+
+
 
 
