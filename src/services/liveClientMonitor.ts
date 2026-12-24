@@ -112,7 +112,14 @@ export class LiveClientMonitorService extends EventEmitter {
     const maxHealth = Math.max(0, stats?.maxHealth ?? 0);
     const currentHealth = Math.max(0, stats?.currentHealth ?? 0);
     const itemSig = me.items
-      .filter((i) => i.slot !== 6)
+      .filter((i) => {
+        if (i.slot === 6) return false;
+        if (i.itemID >= 1090 && i.itemID <= 1094) return false;
+        if (i.itemID >= 1200 && i.itemID <= 1222) return false;
+        if (i.itemID >= 3901 && i.itemID <= 3903) return false;
+        if (i.slot >= 7 && (i.price ?? 0) === 0) return false;
+        return true;
+      })
       .map((i) => `${i.itemID}x${i.count}`)
       .sort()
       .join(',');

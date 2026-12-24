@@ -1345,3 +1345,355 @@ test('buildChampionRuneAndItemSetup emits iTero-style 4-block shop set with alte
   assert.ok(optIds.includes(2140), 'Optionals block must include Elixirs');
   assert.ok(setup.itemSet.blocks[0].items.some((i) => i.id === '2031' || i.id === '2055'), 'Starting Items must include Refillable / Control Ward');
 });
+
+function createSeason26TestPatch(): PatchSyncService {
+  const tp = new PatchSyncService();
+  const origGetItem = tp.getItemById.bind(tp);
+  const origIsValid = tp.isValidItemId.bind(tp);
+  const extra: Record<
+    number,
+    {
+      name: string;
+      gold: number;
+      purchasable?: boolean;
+      tags?: string[];
+      from?: string[];
+      isBoots?: boolean;
+      isMagicResist?: boolean;
+      isArmor?: boolean;
+      isArmorPen?: boolean;
+    }
+  > = {
+    1090: { name: 'Misión: Carril superior', gold: 0, purchasable: false, tags: ['Lane'] },
+    1091: { name: 'Misión: Carril central', gold: 0, purchasable: false, tags: ['Lane'] },
+    1092: { name: 'Misión: Carril inferior', gold: 0, purchasable: false, tags: ['Lane'] },
+    1206: { name: 'Recompensa de misión del carril central', gold: 0, purchasable: false, tags: ['Lane'] },
+    1207: { name: 'Recompensa de misión del carril inferior', gold: 0, purchasable: false, tags: ['Lane'] },
+    1220: { name: 'Teleportación Desatada', gold: 0, purchasable: false, tags: ['Lane'] },
+    3171: { name: 'Botas de Lucidez Carmesí', gold: 900, purchasable: true, tags: ['Boots', 'CooldownReduction'], isBoots: true },
+    6676: { name: 'El Coleccionista', gold: 3000, purchasable: true, tags: ['Damage', 'CriticalStrike', 'ArmorPenetration'], isArmorPen: true },
+    3508: { name: 'Saqueador de Esencias', gold: 3050, purchasable: true, tags: ['Damage', 'CriticalStrike', 'AbilityHaste'] },
+    3036: { name: 'Recuerdos de Lord Dominik', gold: 3300, purchasable: true, tags: ['Damage', 'CriticalStrike', 'ArmorPenetration'], isArmorPen: true },
+    6699: { name: 'Cicloespada Voltaica', gold: 3000, purchasable: true, tags: ['Damage', 'ArmorPenetration'] },
+    3031: { name: 'Filo del Infinito', gold: 3500, purchasable: true, tags: ['Damage', 'CriticalStrike'], from: ['1038', '1037', '1018'] },
+    1038: { name: 'Espadón', gold: 1300, purchasable: true, tags: ['Damage'] },
+    1037: { name: 'Picacha', gold: 875, purchasable: true, tags: ['Damage'] },
+    1018: { name: 'Capa de Agilidad', gold: 600, purchasable: true, tags: ['CriticalStrike'] },
+    1033: { name: 'Manto Anulamagia', gold: 400, purchasable: true, tags: ['SpellBlock'], isMagicResist: true },
+    3155: { name: 'Sorbechizos', gold: 1300, purchasable: true, tags: ['Damage', 'SpellBlock'], isMagicResist: true },
+    2140: { name: 'Elixir de Furia', gold: 500, purchasable: true, tags: ['Consumable', 'Damage'] },
+  };
+  tp.isValidItemId = (id) => (extra[id] ? extra[id].purchasable !== false : origIsValid(id));
+  tp.getItemById = (id) => {
+    const e = extra[id];
+    if (!e) return origGetItem(id);
+    return {
+      id,
+      name: e.name,
+      plaintext: e.name,
+      description: e.name,
+      goldTotal: e.gold,
+      goldBase: e.gold,
+      purchasable: e.purchasable ?? true,
+      tags: e.tags ?? [],
+      stats: {},
+      from: e.from,
+      into: [],
+      isBoots: Boolean(e.isBoots),
+      isAntiHeal: false,
+      isArmor: Boolean(e.isArmor),
+      isMagicResist: Boolean(e.isMagicResist),
+      isArmorPen: Boolean(e.isArmorPen),
+      isMagicPen: false,
+      isSupportUtility: false,
+      iconUrl: '',
+    };
+  };
+  return tp;
+}
+
+const mkLiveItem = (id: number, name: string, slot: number, price = 0) => ({
+  canUse: false,
+  consumable: false,
+  count: 1,
+  displayName: name,
+  itemID: id,
+  price,
+  rawDescription: '',
+  rawDisplayName: '',
+  slot,
+});
+
+test('Season 2026 Full Build with Role Quest item (1206 in slot 7) + Tier-3 Boots (3171) returns ONLY Elixir de Furia', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const gpFull: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1800 },
+    activePlayer: { ...base.activePlayer, currentGold: 2200, level: 18, summonerName: 'GP', riotIdGameName: 'GP' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'GP',
+        riotIdGameName: 'GP',
+        championName: 'Gangplank',
+        position: 'MIDDLE',
+        level: 18,
+        scores: { kills: 8, deaths: 2, assists: 7, creepScore: 240, wardScore: 20 },
+        items: [
+          mkLiveItem(6676, 'El Coleccionista', 0, 3000),
+          mkLiveItem(3171, 'Botas de Lucidez Carmesí', 1, 900),
+          mkLiveItem(3508, 'Saqueador de Esencias', 2, 3050),
+          mkLiveItem(3036, 'Recuerdos de Lord Dominik', 3, 3300),
+          mkLiveItem(6699, 'Cicloespada Voltaica', 4, 3000),
+          mkLiveItem(3031, 'Filo del Infinito', 5, 3500),
+          mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+          mkLiveItem(1206, 'Recompensa de misión del carril central', 7, 0),
+        ],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Anivia',
+        riotIdGameName: 'Anivia',
+        championName: 'Anivia',
+        position: 'MIDDLE',
+        level: 18,
+        scores: { kills: 8, deaths: 5, assists: 5, creepScore: 210, wardScore: 15 },
+        items: [mkLiveItem(6655, 'Luden', 0, 2900)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Kayle',
+        riotIdGameName: 'Kayle',
+        championName: 'Kayle',
+        position: 'TOP',
+        level: 18,
+        scores: { kills: 4, deaths: 4, assists: 3, creepScore: 200, wardScore: 10 },
+        items: [mkLiveItem(3115, 'Nashor', 0, 3000)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Karthus',
+        riotIdGameName: 'Karthus',
+        championName: 'Karthus',
+        position: 'BOTTOM',
+        level: 17,
+        scores: { kills: 5, deaths: 6, assists: 8, creepScore: 190, wardScore: 10 },
+        items: [mkLiveItem(4633, 'Agrietador', 0, 3100)],
+      },
+    ],
+  };
+
+  assert.equal(isPlayerFullBuild(gpFull.allPlayers[0], s26Patch), true);
+  const snap = buildGameMathSnapshot(gpFull, s26Patch);
+  assert.equal(snap.candidateItems.length, 1);
+  assert.equal(snap.candidateItems[0].itemId, 2140, 'Full build GP should get ONLY Elixir de Furia (2140)');
+  assert.equal(snap.candidateItems.some((c) => c.itemId === 3155), false, 'Must NEVER suggest Sorbechizos (3155) at full build');
+  assert.equal(snap.tacticalPlan.shouldBackNow, false);
+});
+
+test('Season 2026 ADC Role Quest: Boots in slot 7 does not trigger full build until 6 legendaries in slots 0..5', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const fiveItems = {
+    ...base.allPlayers[0],
+    championName: 'Jinx',
+    position: 'BOTTOM',
+    items: [
+      mkLiveItem(6676, 'El Coleccionista', 0, 3000),
+      mkLiveItem(3508, 'Saqueador de Esencias', 1, 3050),
+      mkLiveItem(3036, 'Recuerdos de Lord Dominik', 2, 3300),
+      mkLiveItem(6699, 'Cicloespada Voltaica', 3, 3000),
+      mkLiveItem(3031, 'Filo del Infinito', 4, 3500),
+      mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+      mkLiveItem(3171, 'Botas de Lucidez Carmesí', 7, 900),
+    ],
+  };
+  assert.equal(isPlayerFullBuild(fiveItems, s26Patch), false, '5 legendaries + Boots in slot 7 still has 1 open slot');
+
+  const sixItems = {
+    ...fiveItems,
+    items: [
+      ...fiveItems.items,
+      mkLiveItem(3155, 'Sorbechizos', 5, 3100),
+    ],
+  };
+  // Use a real 2100g+ legendary in slot 5
+  sixItems.items[sixItems.items.length - 1] = mkLiveItem(3071, 'Cuchilla Oscura', 5, 3000);
+  assert.equal(isPlayerFullBuild(sixItems, s26Patch), true, '6 legendaries in slots 0..5 + Boots in slot 7 is Full Build');
+});
+
+test('Season 2026 Level-1 with Role Quest item (1091 in slot 7) still suggests Starter + Health Potion (2003)', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const lvl1: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 30 },
+    activePlayer: { ...base.activePlayer, currentGold: 500, level: 1, summonerName: 'GP', riotIdGameName: 'GP' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'GP',
+        riotIdGameName: 'GP',
+        championName: 'Gangplank',
+        position: 'MIDDLE',
+        level: 1,
+        items: [
+          mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+          mkLiveItem(1091, 'Misión: Carril central', 7, 0),
+        ],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  const threat = computeThreatAnalysis(lvl1, s26Patch);
+  const candidates = computeCandidateItems(lvl1, s26Patch, 'MIDDLE', threat);
+  assert.ok(candidates.some((c) => c.itemId === 2003), 'Should still recommend Health Potion (2003) at level 1 with quest item 1091');
+  assert.ok(candidates.some((c) => c.reasonTag.includes('Compra Inicial')), 'Should still recommend level-1 starter item');
+});
+
+test('Season 2026 Role Quest items resolve MIDDLE (1091/1206), BOTTOM (1092/1207), TOP (1090/1220) with empty positions', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const makeP = (name: string, questId: number) => ({
+    ...base.allPlayers[0],
+    summonerName: name,
+    riotIdGameName: name,
+    championName: name,
+    position: '',
+    summonerSpells: {
+      summonerSpellOne: { displayName: 'Flash', rawDescription: '', rawDisplayName: 'SummonerFlash' },
+      summonerSpellTwo: { displayName: 'Ignite', rawDescription: '', rawDisplayName: 'SummonerDot' },
+    },
+    items: [mkLiveItem(questId, 'Quest', 7, 0)],
+  });
+
+  const kayle = makeP('Kayle', 1091);
+  const karthus = makeP('Karthus', 1207);
+  const gp = makeP('Gangplank', 1220);
+
+  const resolved = resolveTeamRoles([kayle, karthus, gp], s26Patch);
+  assert.equal(resolved.get(kayle), 'MIDDLE');
+  assert.equal(resolved.get(karthus), 'BOTTOM');
+  assert.equal(resolved.get(gp), 'TOP');
+});
+
+test('Gangplank Mid with 486g building Infinity Edge (3031) vs heavy AP skips Null-Magic Mantle (1033) and ranks Cloak (1018) above IE', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const gpMid: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1100 },
+    activePlayer: { ...base.activePlayer, currentGold: 486, level: 11, summonerName: 'GP', riotIdGameName: 'GP' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'GP',
+        riotIdGameName: 'GP',
+        championName: 'Gangplank',
+        position: 'MIDDLE',
+        level: 11,
+        scores: { kills: 3, deaths: 1, assists: 2, creepScore: 140, wardScore: 10 },
+        items: [
+          mkLiveItem(6676, 'El Coleccionista', 0, 3000),
+          mkLiveItem(3171, 'Botas de Lucidez Carmesí', 1, 900),
+          mkLiveItem(3508, 'Saqueador de Esencias', 2, 3050),
+          mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+          mkLiveItem(1091, 'Misión: Carril central', 7, 0),
+        ],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Anivia',
+        riotIdGameName: 'Anivia',
+        championName: 'Anivia',
+        position: 'MIDDLE',
+        level: 13,
+        scores: { kills: 4, deaths: 0, assists: 2, creepScore: 150, wardScore: 12 },
+        items: [mkLiveItem(6655, 'Luden', 0, 2900)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Kayle',
+        riotIdGameName: 'Kayle',
+        championName: 'Kayle',
+        position: 'TOP',
+        level: 11,
+        scores: { kills: 1, deaths: 2, assists: 1, creepScore: 130, wardScore: 8 },
+        items: [mkLiveItem(3115, 'Nashor', 0, 3000)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Karthus',
+        riotIdGameName: 'Karthus',
+        championName: 'Karthus',
+        position: 'BOTTOM',
+        level: 10,
+        scores: { kills: 1, deaths: 2, assists: 2, creepScore: 120, wardScore: 6 },
+        items: [mkLiveItem(4633, 'Agrietador', 0, 3100)],
+      },
+    ],
+  };
+
+  const threat = computeThreatAnalysis(gpMid, s26Patch);
+  const route = [
+    { stepLabel: '1.º Core', itemId: 6676, name: 'El Coleccionista', goldTotal: 3000, iconUrl: '', owned: true, isCurrentTarget: false },
+    { stepLabel: 'Botas', itemId: 3171, name: 'Botas de Lucidez Carmesí', goldTotal: 900, iconUrl: '', owned: true, isCurrentTarget: false },
+    { stepLabel: '2.º Core', itemId: 3508, name: 'Saqueador de Esencias', goldTotal: 3050, iconUrl: '', owned: true, isCurrentTarget: false },
+    { stepLabel: '3.º Core', itemId: 3031, name: 'Filo del Infinito', goldTotal: 3500, iconUrl: '', owned: false, isCurrentTarget: true },
+    { stepLabel: '4.º Core', itemId: 3036, name: 'Recuerdos de Lord Dominik', goldTotal: 3300, iconUrl: '', owned: false, isCurrentTarget: false },
+  ];
+  const candidates = computeCandidateItems(gpMid, s26Patch, 'MIDDLE', threat, route);
+
+  assert.equal(candidates.some((c) => c.itemId === 1033), false, 'Should NOT derail winning crit carry with off-route Null-Magic Mantle (1033)');
+  const cloakIdx = candidates.findIndex((c) => c.itemId === 1018);
+  const ieIdx = candidates.findIndex((c) => c.itemId === 3031);
+  assert.ok(cloakIdx >= 0, 'Cloak of Agility (1018) must be suggested');
+  assert.ok(ieIdx >= 0, 'Infinity Edge (3031) should still be present as target');
+  assert.ok(cloakIdx < ieIdx, `Cloak (idx ${cloakIdx}) must outrank full IE (idx ${ieIdx})`);
+});
+
+test('Immobile Mid (Gangplank) combo card does not claim "guarda escape"', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const gpMid: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 900 },
+    activePlayer: { ...base.activePlayer, currentGold: 500, level: 10, summonerName: 'GP', riotIdGameName: 'GP' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'GP',
+        riotIdGameName: 'GP',
+        championName: 'Gangplank',
+        position: 'MIDDLE',
+        level: 10,
+        items: [mkLiveItem(6676, 'El Coleccionista', 0, 3000)],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(gpMid, s26Patch);
+  const combined = (snap.tacticalPlan.combos ?? []).map((c) => c.actionText).join(' | ');
+  assert.equal(/guarda escape/i.test(combined), false, `Immobile GP should not say "guarda escape", got: ${combined}`);
+});

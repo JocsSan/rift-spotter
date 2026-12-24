@@ -30,6 +30,7 @@ import type {
   LanePowerDelta,
   LcuChampSelectState,
   LiveGameData,
+  LiveItem,
   LivePlayer,
   LiveTrackerContext,
   PlaystyleStance,
@@ -95,6 +96,93 @@ const TELEPORT_REGEX = /teleport|teleportaci/i;
 const EXHAUST_REGEX = /exhaust|extenuaci/i;
 const HEAL_BARRIER_REGEX = /heal|curaci|barrier|barrera|cleanse|purificar/i;
 const TRANSFORMED_FULL_ITEM_IDS = new Set([3040, 3042, 3121, 3869, 3870, 3871, 3876, 3877]);
+const CHAMPION_UPGRADE_ZERO_GOLD_IDS = new Set([3901, 3902, 3903]);
+const ROLE_QUEST_ROLE_BY_ITEM_ID: Record<number, Role> = {
+  1090: 'TOP',
+  1200: 'TOP',
+  1220: 'TOP',
+  1221: 'TOP',
+  1222: 'TOP',
+  1091: 'MIDDLE',
+  1201: 'MIDDLE',
+  1206: 'MIDDLE',
+  1092: 'BOTTOM',
+  1202: 'BOTTOM',
+  1207: 'BOTTOM',
+  1093: 'UTILITY',
+  1203: 'UTILITY',
+  1208: 'UTILITY',
+  1094: 'JUNGLE',
+  1204: 'JUNGLE',
+  1205: 'JUNGLE',
+  1209: 'JUNGLE',
+  1210: 'JUNGLE',
+  1211: 'JUNGLE',
+};
+
+function isNonInventoryQuestOrTrinketItem(item: LiveItem, patchService: PatchSyncService): boolean {
+  if (item.slot === 6) return true;
+  if (ROLE_QUEST_ROLE_BY_ITEM_ID[item.itemID] !== undefined) return true;
+  if (CHAMPION_UPGRADE_ZERO_GOLD_IDS.has(item.itemID)) return true;
+
+  const patchItem = patchService.getItemById(item.itemID);
+  const goldTotal = patchItem?.goldTotal ?? 0;
+
+  if (
+    !TRANSFORMED_FULL_ITEM_IDS.has(item.itemID) &&
+    (item.price ?? 0) === 0 &&
+    goldTotal === 0 &&
+    Boolean(patchItem?.tags.includes('Lane'))
+  ) {
+    return true;
+  }
+
+  if (item.slot >= 7 && !TRANSFORMED_FULL_ITEM_IDS.has(item.itemID)) {
+    const isCompletedBoots = Boolean(patchItem?.isBoots && goldTotal >= 900);
+    if (!isCompletedBoots && goldTotal < 2100) return true;
+  }
+
+  return false;
+}
+
+function getMainInventoryItems(me: LivePlayer, patchService: PatchSyncService): LiveItem[] {
+  return me.items.filter((i) => i.slot >= 0 && i.slot <= 5 && !isNonInventoryQuestOrTrinketItem(i, patchService));
+}
+
+function getOwnedBuildItems(me: LivePlayer, patchService: PatchSyncService): LiveItem[] {
+  return me.items.filter((i) => !isNonInventoryQuestOrTrinketItem(i, patchService));
+}
+
+function getPlayerRoleFromQuestItem(player: LivePlayer): Role | null {
+  for (const item of player.items) {
+    const role = ROLE_QUEST_ROLE_BY_ITEM_ID[item.itemID];
+    if (role) return role;
+  }
+  return null;
+}
+
+function isSubcomponentOfAny(
+  leafId: number,
+  targetIds: Iterable<number>,
+  patchService: PatchSyncService,
+  maxDepth = 2,
+): boolean {
+  const matchesTarget = (itemId: number, depth: number): boolean => {
+    const item = patchService.getItemById(itemId);
+    if (!item?.from?.length || depth <= 0) return false;
+    for (const subStr of item.from) {
+      const subId = Number.parseInt(subStr, 10);
+      if (!Number.isFinite(subId)) continue;
+      if (subId === leafId) return true;
+      if (matchesTarget(subId, depth - 1)) return true;
+    }
+    return false;
+  };
+  for (const tid of targetIds) {
+    if (tid === leafId || matchesTarget(tid, maxDepth)) return true;
+  }
+  return false;
+}
 
 function getPlayerSpellText(player: LivePlayer): string {
   const sp = player.summonerSpells;
@@ -138,9 +226,9 @@ function extractCanonicalChampionName(rawChampionName?: string): string {
 }
 
 export function isPlayerFullBuild(me: LivePlayer, patchService: PatchSyncService): boolean {
-  const nonTrinket = me.items.filter((i) => i.slot !== 6);
-  if (nonTrinket.length < 6) return false;
-  return nonTrinket.every((i) => {
+  const mainSlots = getMainInventoryItems(me, patchService);
+  if (mainSlots.length < 6) return false;
+  return mainSlots.every((i) => {
     if (TRANSFORMED_FULL_ITEM_IDS.has(i.itemID)) return true;
     const p = patchService.getItemById(i.itemID);
     return Boolean(p && ((p.isBoots && p.goldTotal >= 900) || p.goldTotal >= 2100));
@@ -164,6 +252,9 @@ export function inferLivePlayerRole(
     if (opts?.forbidRoles?.has(r)) return false;
     return true;
   };
+
+  const questRole = getPlayerRoleFromQuestItem(player);
+  if (questRole && isAllowed(questRole)) return questRole;
 
   const explicit = normalizeRole(player.position);
   if (isAllowed(explicit)) return explicit;
@@ -242,6 +333,15 @@ export function resolveTeamRoles(
     if (hasSupItem) {
       lock(p, 'UTILITY');
     }
+  }
+
+  // Pass 3b: Season 2026 Role Quest Item (1090-1094, 1200-1222)
+  for (const p of teamPlayers) {
+    if (assigned.has(p)) continue;
+    const questRole = getPlayerRoleFromQuestItem(p);
+    if (!questRole || taken.has(questRole)) continue;
+    if (questRole === 'JUNGLE' && hasSummonerSpellsInfo(p) && !playerHasSmite(p)) continue;
+    lock(p, questRole);
   }
 
   // Pass 4: Riot explicit position (if not already taken, and never JUNGLE without Smite when spells exist)
@@ -633,7 +733,8 @@ export function computeBuildRoute(
   opggBuild?: OpggChampionBuild | null,
 ): BuildRouteStep[] {
   const me = findActivePlayer(liveData);
-  const nonTrinketItems = me.items.filter((i) => i.slot !== 6);
+  const nonTrinketItems = getOwnedBuildItems(me, patchService);
+  const mainSlotItems = getMainInventoryItems(me, patchService);
   const ownedIds = new Set(nonTrinketItems.map((i) => i.itemID));
   const ownedCompletedIds = nonTrinketItems
     .map((i) => i.itemID)
@@ -804,7 +905,7 @@ export function computeBuildRoute(
     rawSteps.push({
       label: 'Inicio',
       itemId: plan.starterIds[0],
-      customOwned: ownedIds.has(plan.starterIds[0]) || nonTrinketItems.length > 0 || liveData.gameData.gameTime > 150,
+      customOwned: ownedIds.has(plan.starterIds[0]) || mainSlotItems.length > 0 || liveData.gameData.gameTime > 150,
     });
   }
   if (finalCore[0]) {
@@ -881,7 +982,8 @@ export function computeCandidateItems(
   const me = findActivePlayer(liveData);
   const myTags = patchService.getChampionTags(me.championName);
   const currentGold = Math.floor(liveData.activePlayer.currentGold);
-  const nonTrinket = me.items.filter((i) => i.slot !== 6);
+  const mainSlots = getMainInventoryItems(me, patchService);
+  const nonTrinket = getOwnedBuildItems(me, patchService);
   const ownedIds = new Set(nonTrinket.map((i) => i.itemID));
   const ownedCounts = new Map<number, number>();
   for (const i of nonTrinket) {
@@ -965,7 +1067,7 @@ export function computeCandidateItems(
   };
 
   // 1. Level-1 Fountain Start (500g empty inventory): suggest exact Starter + Health Potion!
-  if (nonTrinket.length === 0 && liveData.gameData.gameTime < 150) {
+  if (mainSlots.length === 0 && liveData.gameData.gameTime < 150) {
     const plan = getOrderedChampionBuildPlan(
       {
         championName: me.championName,
@@ -996,6 +1098,7 @@ export function computeCandidateItems(
   const currentStep = unownedSteps[0];
   const nextStep = unownedSteps[1];
 
+  let cheapestMissingDirectComponentGap = Number.POSITIVE_INFINITY;
   if (currentStep) {
     const targetItem = patchService.getItemById(currentStep.itemId);
     const targetRemaining = computeRemainingCombineCost(currentStep.itemId, ownedCounts, patchService);
@@ -1027,6 +1130,8 @@ export function computeCandidateItems(
               allowDuplicateCheckBypass: true,
             });
           } else {
+            const gap = subRem - currentGold;
+            if (gap < cheapestMissingDirectComponentGap) cheapestMissingDirectComponentGap = gap;
             // Check leaf 300g-400g components (Long Sword 350g, Ruby Crystal 400g, Amp Tome 400g, Cloth 300g)
             for (const leafStr of subItem.from ?? []) {
               const leafId = Number.parseInt(leafStr, 10);
@@ -1038,8 +1143,8 @@ export function computeCandidateItems(
                 });
               }
             }
-            // Still include the mid-tier component so player sees how close they are
-            pushCandidate(subId, `Siguiente pieza → ${targetItem.name}`, 70, {
+            // Still include the mid-tier component so player sees how close they are (ahead of full unaffordable core!)
+            pushCandidate(subId, `Siguiente pieza → ${targetItem.name}`, 82, {
               isComponent: true,
               buildsIntoName: targetItem.name,
               allowDuplicateCheckBypass: true,
@@ -1058,7 +1163,7 @@ export function computeCandidateItems(
     pushCandidate(1001, 'Movilidad Base (300g)', 86, { isComponent: true });
   }
 
-  // 5. Threat-Reactive Cheap Defensive Components (only after 1st core, min 10+, or a fed threat so 1st item isn't delayed!)
+  // 5. Threat-Reactive Cheap Defensive Components (only if slots/route remain, without derailing winning carries!)
   const hasCompletedCore = nonTrinket.some((i) => {
     const p = patchService.getItemById(i.itemID);
     return Boolean(p && !p.isBoots && p.goldTotal >= 2100);
@@ -1069,25 +1174,51 @@ export function computeCandidateItems(
   const hasFedAdEnemy = threatAnalysis.enemies.some(
     (e) => e.damageProfile === 'AD' && (e.kills >= 3 || e.level >= me.level + 2),
   );
+  const isBehindOrDying = me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills;
+  const isDamageCarry = isCritUser || isApUser;
+  const unownedStepIds = unownedSteps.map((s) => s.itemId);
 
-  if (
-    threatAnalysis.apThreatPct >= 52 &&
-    !isSupport &&
-    (hasCompletedCore || liveData.gameData.gameTime >= 600 || hasFedApEnemy)
-  ) {
-    if (!isApUser && !isTankUser) {
-      pushCandidate(3155, 'Escudo Anti-AP (1300g)', 75, { isComponent: true });
+  if (unownedSteps.length > 0 && mainSlots.length < 6) {
+    if (
+      threatAnalysis.apThreatPct >= 52 &&
+      !isSupport &&
+      (hasCompletedCore || liveData.gameData.gameTime >= 600 || hasFedApEnemy)
+    ) {
+      const wantsHexdrinker =
+        unownedStepIds.includes(3156) ||
+        (hasFedApEnemy && threatAnalysis.apThreatPct >= 56 && isBehindOrDying);
+      if (!isApUser && !isTankUser && wantsHexdrinker) {
+        pushCandidate(3155, 'Escudo Anti-AP (1300g)', 75, { isComponent: true });
+      }
+      const mrBuildsIntoRoute = isSubcomponentOfAny(1033, unownedStepIds, patchService);
+      const shouldOfferMrMantle =
+        mrBuildsIntoRoute ||
+        isTankUser ||
+        (!isDamageCarry && isBehindOrDying) ||
+        (isDamageCarry && isBehindOrDying && currentGold < 500);
+      if (
+        currentGold < 800 &&
+        shouldOfferMrMantle &&
+        (mrBuildsIntoRoute || cheapestMissingDirectComponentGap > 200)
+      ) {
+        pushCandidate(1033, 'Defensa Barata vs AP (400g)', 62, { isComponent: true });
+      }
+    } else if (
+      threatAnalysis.adThreatPct >= 62 &&
+      currentGold < 800 &&
+      !isSupport &&
+      (hasCompletedCore || liveData.gameData.gameTime >= 600 || hasFedAdEnemy)
+    ) {
+      const armorBuildsIntoRoute = isSubcomponentOfAny(1029, unownedStepIds, patchService);
+      const shouldOfferCloth =
+        armorBuildsIntoRoute ||
+        isTankUser ||
+        (!isDamageCarry && isBehindOrDying) ||
+        (isDamageCarry && isBehindOrDying && currentGold < 500);
+      if (shouldOfferCloth && (armorBuildsIntoRoute || cheapestMissingDirectComponentGap > 200)) {
+        pushCandidate(1029, 'Defensa Barata vs AD (300g)', 62, { isComponent: true });
+      }
     }
-    if (currentGold < 800) {
-      pushCandidate(1033, 'Defensa Barata vs AP (400g)', 70, { isComponent: true });
-    }
-  } else if (
-    threatAnalysis.adThreatPct >= 62 &&
-    currentGold < 800 &&
-    !isSupport &&
-    (hasCompletedCore || liveData.gameData.gameTime >= 600 || hasFedAdEnemy)
-  ) {
-    pushCandidate(1029, 'Defensa Barata vs AD (300g)', 72, { isComponent: true });
   }
 
   // 6. Next step in route + situational items
@@ -1182,7 +1313,7 @@ export function computeEarlyMidLateBuild(
   threatAnalysis: ThreatAnalysis,
 ): { early: BuildRouteStep[]; mid: BuildRouteStep[]; late: BuildRouteStep[] } {
   const me = findActivePlayer(liveData);
-  const ownedIds = new Set(me.items.filter((i) => i.slot !== 6).map((i) => i.itemID));
+  const ownedIds = new Set(getOwnedBuildItems(me, patchService).map((i) => i.itemID));
   const coreOnly = buildRoute.filter((s) => s.stepLabel !== 'Inicio');
   const existingIds = new Set(coreOnly.map((s) => s.itemId));
 
@@ -1240,7 +1371,7 @@ export function computeBuildAlternatives(params: {
 }): BuildAlternativeOption[] {
   const { liveData, patchService, myRole, threatAnalysis, earlyMidLateBuild, laneDeltas, opggBuild } = params;
   const me = findActivePlayer(liveData);
-  const ownedIds = new Set(me.items.filter((i) => i.slot !== 6).map((i) => i.itemID));
+  const ownedIds = new Set(getOwnedBuildItems(me, patchService).map((i) => i.itemID));
   const plannedSteps = [...earlyMidLateBuild.early, ...earlyMidLateBuild.mid, ...earlyMidLateBuild.late];
   const plannedIds = new Set(plannedSteps.map((s) => s.itemId));
 
@@ -1553,12 +1684,13 @@ export function computeGlanceableTacticalPlan(params: {
     teamGoldDiff = 0,
   } = params;
 
-  const nonTrinket = me.items.filter((i) => i.slot !== 6);
+  const mainSlots = getMainInventoryItems(me, patchService);
+  const nonTrinket = getOwnedBuildItems(me, patchService);
   const fullBuild = isPlayerFullBuild(me, patchService);
   const hasAntiHeal = nonTrinket.some((i) => patchService.getItemById(i.itemID)?.isAntiHeal);
   const affordablePrimary = candidateItems.find((c) => c.canAffordNow);
   const canFinishCore = Boolean(!fullBuild && affordablePrimary && !affordablePrimary.isComponent && affordablePrimary.goldTotal >= 900);
-  const lvl1Start = nonTrinket.length === 0 && currentGold >= 450 && gameTimeSec < 120;
+  const lvl1Start = mainSlots.length === 0 && currentGold >= 450 && gameTimeSec < 120;
   const urgentAntiHealBack = !fullBuild && threatAnalysis.needsAntiHeal && !hasAntiHeal && currentGold >= 800;
 
   const lastPurchaseSec = tracker?.lastPurchaseGameTimeSec ?? -999;
@@ -2081,6 +2213,27 @@ export function computeGlanceableTacticalPlan(params: {
         emoji: playstyleStance.mode === 'PASSIVE' ? '⚠️' : '🧭',
       },
     );
+    const myTags = patchService.getChampionTags(me.championName);
+    const dangerCombo: TacticalComboCard = myTags.hasMobility
+      ? {
+          triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
+          trigger: topThreat ? `Ojo con ${topThreat.championName}` : 'Si falta rival en mapa',
+          actionSpellKey: 'E',
+          actionText: 'Pingea y guarda escape',
+        }
+      : myTags.hasHardCC
+        ? {
+            triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
+            trigger: topThreat ? `Ojo con ${topThreat.championName}` : 'Si falta rival en mapa',
+            actionSpellKey: 'E',
+            actionText: 'Pingea y guarda tu CC',
+          }
+        : {
+            triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
+            trigger: topThreat ? `Ojo con ${topThreat.championName}` : 'Si falta rival en mapa',
+            actionSpellKey: 'W',
+            actionText: 'Pingea MIA y respeta rango',
+          };
     combos.push(
       {
         triggerIcon: '🌊',
@@ -2088,12 +2241,7 @@ export function computeGlanceableTacticalPlan(params: {
         actionSpellKey: 'Q',
         actionText: 'Estrella oleada en torre rival',
       },
-      {
-        triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
-        trigger: topThreat ? `Ojo con ${topThreat.championName}` : 'Si falta rival en mapa',
-        actionSpellKey: 'E',
-        actionText: 'Pingea y guarda escape',
-      },
+      dangerCombo,
     );
   } else {
     // BOTTOM (ADC)
