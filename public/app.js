@@ -2140,11 +2140,7 @@ document.querySelectorAll('#mpPhaseTabs .mp-phase-tab').forEach((btn) => {
           ? 'jungle_midgame'
           : 'off';
     try {
-      await fetch('/api/demo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scenario }),
-      });
+      await fetch(`/api/demo/${scenario}`, { method: 'POST' });
     } catch {
       // ignore network error
     }
