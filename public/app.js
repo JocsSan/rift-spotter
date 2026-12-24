@@ -1226,6 +1226,115 @@ function renderHomeDashboard() {
     .join('');
 }
 
+let macroCoachData = null;
+let poolAnalysisData = null;
+
+function renderMacroCoachCard(report) {
+  const card = el('macroCoachCard');
+  if (!card) return;
+  if (!report || (!report.hasData && !report.lastMatch)) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+
+  const lm = report.lastMatch;
+  const m = report.metrics;
+  const lastMatchHtml = lm
+    ? `
+      <div class="last-match-box ${lm.win ? 'win' : 'loss'}">
+        <div class="last-match-top">
+          <span class="last-match-badge ${lm.win ? 'win' : 'loss'}">${lm.win ? '🏆 VICTORIA' : '💀 DERROTA'}</span>
+          <strong class="last-match-champ">${lm.championName}</strong>
+          <span class="last-match-kda">${lm.kills}/${lm.deaths}/${lm.assists}</span>
+          <span class="last-match-meta">${lm.csPerMin} CS/m · ${lm.visionPerMin} Vis/m · ${lm.durationMin}m</span>
+        </div>
+        <div class="last-match-takeaways">
+          ${(lm.takeaways || []).map((t) => `<div class="takeaway-line">• ${t}</div>`).join('')}
+        </div>
+      </div>
+    `
+    : '';
+
+  const metricsHtml = m
+    ? `
+      <div class="macro-metrics-row">
+        <div class="macro-stat"><span>WR (${m.totalGames}p)</span><strong>${m.overallWinratePct}%</strong></div>
+        <div class="macro-stat"><span>CS/m</span><strong>${m.avgCsPerMin}</strong></div>
+        <div class="macro-stat"><span>Vis/m</span><strong>${m.avgVisionPerMin}</strong></div>
+        <div class="macro-stat"><span>Muertes</span><strong>${m.avgDeaths}</strong></div>
+      </div>
+    `
+    : '';
+
+  const strengthsHtml = (report.strengths || [])
+    .map((s) => `<div class="macro-item strength"><strong>✅ ${s.title}:</strong> ${s.detail}</div>`)
+    .join('');
+  const improvementsHtml = (report.improvements || [])
+    .map((i) => `<div class="macro-item improve"><strong>🎯 ${i.title}:</strong> ${i.detail}</div>`)
+    .join('');
+
+  card.innerHTML = `
+    <div class="section-header" style="margin-bottom: 7px;">
+      <span class="section-title">📊 POST-PARTIDA & AI MACRO COACH</span>
+      <span class="muted" style="font-size: 10px; font-weight: 700;">Historial LCU</span>
+    </div>
+    ${lastMatchHtml}
+    ${metricsHtml}
+    <div class="macro-cols">
+      ${strengthsHtml}
+      ${improvementsHtml}
+    </div>
+  `;
+}
+
+function renderPoolGapCard(data) {
+  const card = el('poolGapCard');
+  if (!card) return;
+  const analysis = data?.analysis;
+  if (!analysis) {
+    card.classList.add('hidden');
+    return;
+  }
+  const roleKey = selectedHomeRole === 'ALL' ? 'JUNGLE' : selectedHomeRole;
+  const rep = analysis[roleKey];
+  if (!rep) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+  card.innerHTML = `
+    <div class="section-header" style="margin-bottom: 6px;">
+      <span class="section-title">🧩 ANALIZADOR DE CHAMPION POOL (${rep.role})</span>
+      <span class="badge ${rep.scorePct >= 80 ? 'badge-cyan' : 'badge-gold'}">${rep.scorePct}% Cobertura</span>
+    </div>
+    <div class="pool-gap-champs">${(rep.champions || []).join(' · ') || 'Sin campeones configurados'}</div>
+    <div class="pool-gap-list">
+      ${
+        rep.gaps && rep.gaps.length > 0
+          ? rep.gaps.map((g) => `<div class="pool-gap-item">⚠️ ${g}</div>`).join('')
+          : '<div class="pool-gap-item ok">✅ Tu pool cubre AD, AP, Frontline, CC y escalado.</div>'
+      }
+    </div>
+  `;
+}
+
+async function loadMacroCoachAndPool() {
+  try {
+    const [mRes, pRes] = await Promise.all([fetch('/api/macro-coach'), fetch('/api/pool-analysis')]);
+    if (mRes.ok) {
+      macroCoachData = await mRes.json();
+      renderMacroCoachCard(macroCoachData);
+    }
+    if (pRes.ok) {
+      poolAnalysisData = await pRes.json();
+      renderPoolGapCard(poolAnalysisData);
+    }
+  } catch {
+    // Safe no-op offline
+  }
+}
+
 async function loadHomeDashboard() {
   try {
     const res = await fetch('/api/home');
@@ -1233,6 +1342,7 @@ async function loadHomeDashboard() {
     homeData = await res.json();
     lastHomeSummoner = homeData?.summonerName || null;
     renderHomeDashboard();
+    void loadMacroCoachAndPool();
   } catch {
     // Safe no-op offline
   }
@@ -1243,6 +1353,7 @@ document.querySelectorAll('[data-home-role]').forEach((btn) => {
     selectedHomeRole = btn.getAttribute('data-home-role') || 'ALL';
     localStorage.setItem('lol_copiloto_home_role', selectedHomeRole);
     renderHomeDashboard();
+    if (poolAnalysisData) renderPoolGapCard(poolAnalysisData);
   });
 });
 
@@ -1258,6 +1369,7 @@ if (syncHomeBtn) {
         lastHomeSummoner = homeData?.summonerName || null;
         renderHomeDashboard();
       }
+      await loadMacroCoachAndPool();
     } finally {
       syncHomeBtn.textContent = '↻ Sync';
     }
@@ -1638,6 +1750,9 @@ function connectWebSocket() {
       const msg = JSON.parse(ev.data);
       if (msg.event === 'state') {
         renderState(msg.data);
+      } else if (msg.event === 'macroCoach') {
+        macroCoachData = msg.data;
+        renderMacroCoachCard(macroCoachData);
       } else if (msg.event === 'advice') {
         renderAdvice(msg.data, false);
       } else if (msg.event === 'auto_base') {

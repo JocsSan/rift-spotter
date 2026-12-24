@@ -330,10 +330,17 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     manualRoleOverride = 'AUTO';
     liveMonitor.setRoleOverride('AUTO');
     broadcast('state', computeState());
+    setTimeout(() => {
+      void playerStats.syncFromLcu(lcuConnector, true).then(() => {
+        broadcast('macroCoach', buildMacroCoachReport(playerStats.getSnapshot()));
+        broadcast('state', computeState());
+      });
+    }, 4500);
   });
 
   lcuConnector.on('connected', () => {
     void playerStats.syncFromLcu(lcuConnector).then(() => {
+      broadcast('macroCoach', buildMacroCoachReport(playerStats.getSnapshot()));
       broadcast('state', computeState());
     });
   });
@@ -344,8 +351,18 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     handleChampSelectAutopilot();
   });
 
-  lcuConnector.on('phaseChange', () => {
+  lcuConnector.on('phaseChange', (phase: string) => {
     broadcast('state', computeState());
+    if (phase === 'EndOfGame' || phase === 'WaitingForStats' || phase === 'PreEndOfGame') {
+      const syncAndPush = () => {
+        void playerStats.syncFromLcu(lcuConnector, true).then(() => {
+          broadcast('macroCoach', buildMacroCoachReport(playerStats.getSnapshot()));
+          broadcast('state', computeState());
+        });
+      };
+      syncAndPush();
+      setTimeout(syncAndPush, 4500);
+    }
   });
 
   liveMonitor.on('baseTrigger', () => {
