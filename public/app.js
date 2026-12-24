@@ -11,15 +11,20 @@ let selectedHomeRole = localStorage.getItem('lol_copiloto_home_role') || 'ALL';
 let lastHomeSummoner = null;
 
 // --- Strict Single-Channel Sequential Audio Queue (NEVER overlaps) ---
-const INTER_CLIP_GAP_MS = 140;
-const TTS_FETCH_TIMEOUT_MS = 2600;
+const INTER_CLIP_GAP_MS = 180;
+const TTS_FETCH_TIMEOUT_MS = 8000;
 const ttsBlobCache = new Map();
 const MAX_TTS_BLOB_CACHE = 80;
 const audioQueue = [];
+let audioEnqueueSeq = 0;
 let isPlayingAudio = false;
 let currentAudioKey = null;
 let currentAudioText = '';
 let playbackSessionId = 0;
+const sharedAudioEl = typeof Audio !== 'undefined' ? new Audio() : null;
+if (sharedAudioEl) {
+  sharedAudioEl.preload = 'auto';
+}
 
 async function fetchTtsBlob(text, voice) {
   const key = `${voice}|${text}`;
@@ -242,37 +247,54 @@ function stopCurrentPlayback(clearAllQueued = true) {
 function fallbackBrowserSpeakAsync(text, mySession) {
   return new Promise((resolve) => {
     if (mySession !== playbackSessionId || !('speechSynthesis' in window)) {
-      resolve();
+      resolve(false);
       return;
     }
     let settled = false;
-    const done = () => {
+    const done = (ok) => {
       if (settled) return;
       settled = true;
-      resolve();
+      resolve(ok);
     };
-    const safetyMs = Math.min(18000, Math.max(4000, text.length * 110));
-    const timer = setTimeout(done, safetyMs);
+    const safetyMs = Math.min(20000, Math.max(4500, text.length * 110));
+    const timer = setTimeout(() => done(true), safetyMs);
+    const startSpeak = () => {
+      if (mySession !== playbackSessionId || settled) {
+        clearTimeout(timer);
+        done(false);
+        return;
+      }
+      try {
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'es-MX';
+        utter.rate = 1.06;
+        const voice = selectLatinoBrowserVoice();
+        if (voice) utter.voice = voice;
+        utter.onend = () => {
+          clearTimeout(timer);
+          audioUnlocked = true;
+          done(true);
+        };
+        utter.onerror = () => {
+          clearTimeout(timer);
+          done(false);
+        };
+        window.speechSynthesis.speak(utter);
+      } catch {
+        clearTimeout(timer);
+        done(false);
+      }
+    };
     try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = 'es-MX';
-      utter.rate = 1.06;
-      const voice = selectLatinoBrowserVoice();
-      if (voice) utter.voice = voice;
-      utter.onend = () => {
-        clearTimeout(timer);
-        audioUnlocked = true;
-        done();
-      };
-      utter.onerror = () => {
-        clearTimeout(timer);
-        done();
-      };
-      window.speechSynthesis.speak(utter);
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+        setTimeout(startSpeak, 60);
+      } else {
+        startSpeak();
+      }
     } catch {
       clearTimeout(timer);
-      done();
+      done(false);
     }
   });
 }
@@ -285,7 +307,14 @@ function playBlobAsync(blob, text, mySession) {
     }
     const url = URL.createObjectURL(blob);
     activeAudioUrl = url;
-    const audio = new Audio(url);
+    const audio = sharedAudioEl || new Audio();
+    audio.onended = null;
+    audio.onerror = null;
+    try {
+      audio.pause();
+    } catch {}
+    audio.src = url;
+    audio.currentTime = 0;
     currentAudio = audio;
     let settled = false;
 
@@ -301,7 +330,7 @@ function playBlobAsync(blob, text, mySession) {
       }
     };
 
-    const safetyMs = Math.min(18000, Math.max(4000, text.length * 110));
+    const safetyMs = Math.min(22000, Math.max(4500, text.length * 110));
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -393,8 +422,8 @@ async function processAudioQueue() {
         if (typeof item.isValid === 'function' && !item.isValid()) {
           continue;
         }
-        await fallbackBrowserSpeakAsync(item.text, mySession);
-        finishedNormally = true;
+        const ok = await fallbackBrowserSpeakAsync(item.text, mySession);
+        finishedNormally = Boolean(ok);
       }
 
       if (mySession !== playbackSessionId) return;
@@ -428,7 +457,7 @@ function enqueueAudio({ key, text, priority = 50, interrupt = false, isValid = n
     // Remove duplicate entry if already queued
     const dupIdx = audioQueue.findIndex((q) => q.key === key);
     if (dupIdx !== -1) audioQueue.splice(dupIdx, 1);
-    audioQueue.unshift({ key, text, priority: 1000, isValid });
+    audioQueue.unshift({ key, text, priority: 1000, seq: ++audioEnqueueSeq, isValid });
     void processAudioQueue();
     return;
   }
@@ -443,8 +472,8 @@ function enqueueAudio({ key, text, priority = 50, interrupt = false, isValid = n
     return;
   }
 
-  audioQueue.push({ key, text, priority, isValid });
-  audioQueue.sort((a, b) => b.priority - a.priority);
+  audioQueue.push({ key, text, priority, seq: ++audioEnqueueSeq, isValid });
+  audioQueue.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
   updateVoiceCueBarUi();
   void processAudioQueue();
 }
@@ -680,16 +709,29 @@ async function requestWakeLock() {
   }
 }
 
-document.addEventListener(
-  'pointerdown',
-  () => {
-    void requestWakeLock();
-    if (voiceEnabled && !audioUnlocked && !isPlayingAudio && lastSpokenText) {
-      enqueueAudio({ key: 'unlock', text: lastSpokenText, priority: 40 });
+document.addEventListener('pointerdown', () => {
+  void requestWakeLock();
+  if (!audioUnlocked && sharedAudioEl) {
+    try {
+      sharedAudioEl.muted = true;
+      const p = sharedAudioEl.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          sharedAudioEl.pause();
+          sharedAudioEl.muted = false;
+          audioUnlocked = true;
+        }).catch(() => {
+          sharedAudioEl.muted = false;
+        });
+      }
+    } catch {
+      sharedAudioEl.muted = false;
     }
-  },
-  { once: true },
-);
+  }
+  if (voiceEnabled && !audioUnlocked && !isPlayingAudio && lastSpokenText) {
+    enqueueAudio({ key: 'unlock', text: lastSpokenText, priority: 40 });
+  }
+});
 
 updateVoiceBtnUi();
 void loadVoicesList();
