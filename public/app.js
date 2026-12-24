@@ -1403,6 +1403,287 @@ if (syncHomeBtn) {
   });
 }
 
+const ROLE_FRIENDLY = {
+  TOP: 'Top',
+  JUNGLE: 'Jungla',
+  MIDDLE: 'Medio',
+  BOTTOM: 'Tirador',
+  UTILITY: 'Soporte',
+  UNKNOWN: 'Auto',
+};
+
+let activeCockpitTab = 'ahora';
+
+function setCockpitTab(tab) {
+  activeCockpitTab = tab;
+  document.querySelectorAll('[data-cockpit-panel]').forEach((panel) => {
+    panel.classList.toggle('hidden', panel.getAttribute('data-cockpit-panel') !== tab);
+  });
+  document.querySelectorAll('[data-cockpit-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-cockpit-tab') === tab);
+  });
+}
+
+document.querySelectorAll('[data-cockpit-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.getAttribute('data-cockpit-tab') || 'ahora';
+    setCockpitTab(tab);
+  });
+});
+
+const cockpitNextSkillBtn = el('cockpitNextSkillBtn');
+if (cockpitNextSkillBtn) {
+  cockpitNextSkillBtn.addEventListener('click', () => setCockpitTab('build'));
+}
+
+function renderCockpitAhora(m) {
+  const tp = m.tacticalPlan;
+  const stance = tp?.playstyleStance || {
+    mode: 'BALANCED',
+    headline: 'Alterna farmeo y objetivos',
+    reason: 'Controla tu línea y acompaña al equipo en peleas favorables.',
+  };
+
+  // 1. Stance segmented bar + headline
+  const pillsWrap = el('cockpitStancePills');
+  if (pillsWrap) {
+    pillsWrap.querySelectorAll('[data-stance]').forEach((p) => {
+      const mKey = p.getAttribute('data-stance');
+      p.classList.toggle('active', mKey === stance.mode);
+      p.classList.toggle('aggressive', mKey === 'AGGRESSIVE' && stance.mode === 'AGGRESSIVE');
+      p.classList.toggle('passive', mKey === 'PASSIVE' && stance.mode === 'PASSIVE');
+    });
+  }
+  const hEl = el('cockpitStanceHeadline');
+  const rEl = el('cockpitStanceReason');
+  if (hEl) hEl.textContent = stance.headline || 'Sigue tu plan táctico';
+  if (rEl) rEl.textContent = stance.reason || '';
+
+  // 2. Jungle Circular Stepper OR Laner Quick Combos/Status
+  const routeBlock = el('cockpitRouteBlock');
+  if (routeBlock) {
+    if (tp?.visualRouteType === 'camps' && Array.isArray(tp.camps) && tp.camps.length > 0) {
+      const nextCamp = tp.camps.find((c) => c.status === 'NEXT') || tp.camps.find((c) => c.status !== 'DONE');
+      const nextDir = tp.jungleDirection === 'TOP_TO_BOT' ? 'BOT_TO_TOP' : 'TOP_TO_BOT';
+      const titleHtml = nextCamp
+        ? `Ve a <span class="cockpit-mint">${nextCamp.name}</span>`
+        : `Ruta completa · <span class="cockpit-mint">${tp.campsEnd?.label || 'Objetivo / Gank'}</span>`;
+
+      const nodesHtml = tp.camps
+        .map((c, idx) => {
+          const isDone = c.status === 'DONE';
+          const isNext = c.status === 'NEXT';
+          const stateCls = isNext ? 'next' : isDone ? 'done' : 'pending';
+          const inner = isDone ? '✓' : String(idx + 1);
+          return `
+            <div class="cockpit-node ${stateCls}">
+              ${idx > 0 ? `<span class="cockpit-node-line ${isDone || isNext ? 'active' : ''}"></span>` : ''}
+              <span class="cockpit-node-circle">${inner}</span>
+              <span class="cockpit-node-name">${c.name}</span>
+            </div>
+          `;
+        })
+        .join('');
+
+      routeBlock.innerHTML = `
+        <div class="cockpit-row-head">
+          <h3 class="cockpit-block-title">${titleHtml}</h3>
+          <button type="button" class="cockpit-action-pill" data-jungle-dir="${nextDir}">⇄ Invertir ruta</button>
+        </div>
+        <div class="cockpit-stepper">${nodesHtml}</div>
+      `;
+    } else if (tp?.combos && tp.combos.length > 0) {
+      const topCombos = tp.combos.slice(0, 2);
+      routeBlock.innerHTML = `
+        <div class="cockpit-row-head">
+          <h3 class="cockpit-block-title">${tp.visualRouteTitle || 'Combos y línea'}</h3>
+        </div>
+        <div class="cockpit-combo-list">
+          ${topCombos
+            .map(
+              (cb) => `
+              <div class="cockpit-combo-row">
+                <span class="cockpit-combo-trig">${cb.triggerIcon || '⚡'} ${cb.trigger}</span>
+                <span class="cockpit-combo-act"><strong>[${cb.actionSpellKey}]</strong> ${cb.actionText}</span>
+              </div>
+            `,
+            )
+            .join('')}
+        </div>
+      `;
+    } else {
+      routeBlock.innerHTML = `
+        <div class="cockpit-row-head">
+          <h3 class="cockpit-block-title">${tp?.goalBanner?.leftText || 'Mantén presión en tu línea'}</h3>
+          <span class="cockpit-pill-badge">${tp?.goalBanner?.rightBadge || ''}</span>
+        </div>
+      `;
+    }
+  }
+
+  // 3. Buy Now Section (2 clean items + warm amber status CTA)
+  const buyBlock = el('cockpitBuyBlock');
+  if (buyBlock) {
+    const items = (m.candidateItems || []).slice(0, 2);
+    const isStarter = items[0]?.reasonTag?.includes('Inicial');
+    const primary = items[0];
+    const missing = primary ? Math.max(0, primary.remainingCost - m.currentGold) : 0;
+    const ctaText = !primary
+      ? `${m.currentGold} de oro acumulados`
+      : primary.canAffordNow
+        ? `${isStarter ? 'Compra inicial lista' : 'Listo para comprar'} · ${m.currentGold} de oro`
+        : `Te faltan ${missing} de oro para ${primary.name}`;
+    const ctaCls = primary?.canAffordNow ? 'ready' : 'waiting';
+
+    buyBlock.innerHTML = `
+      <div class="cockpit-row-head">
+        <h3 class="cockpit-block-title">Compra ahora</h3>
+        <span class="cockpit-mode-tag">${isStarter ? 'Compra inicial' : tp?.shouldBackNow ? 'Vuelta a base' : 'Próxima compra'}</span>
+      </div>
+      <div class="cockpit-buy-grid">
+        ${
+          items.length > 0
+            ? items
+                .map(
+                  (it) => `
+              <div class="cockpit-buy-item">
+                <img src="${it.iconUrl || ''}" alt="${it.name}" class="cockpit-item-img" />
+                <div class="cockpit-buy-copy">
+                  <div class="cockpit-item-name">${it.name}</div>
+                  <div class="cockpit-item-price">${it.remainingCost} <small>oro</small></div>
+                </div>
+              </div>
+            `,
+                )
+                .join('')
+            : '<div class="cockpit-subtext">Sin compras pendientes por ahora.</div>'
+        }
+      </div>
+      <div class="cockpit-buy-cta ${ctaCls}">${ctaText}</div>
+    `;
+  }
+
+  // 4. 4-Column Objective Timers Row (Dragón, Heraldo/Larvas, Barón, Buff Barón)
+  const objGrid = el('cockpitObjGrid');
+  if (objGrid) {
+    const list = m.objectiveTimers || [];
+    const dragon = list.find((t) => t.id === 'dragon');
+    const herald = list.find((t) => t.id === 'herald' || t.id === 'voidgrubs');
+    const baron = list.find((t) => t.id === 'baron');
+    const buff = m.baronBuff?.active
+      ? {
+          val: `${Math.floor(m.baronBuff.remainingSec / 60)}:${String(m.baronBuff.remainingSec % 60).padStart(2, '0')}`,
+          cls: 'mint',
+        }
+      : { val: 'Nadie', cls: 'muted' };
+
+    const cell = (label, entry, fallbackVal) => {
+      const val = entry ? entry.formattedTime : fallbackVal;
+      const cls = !entry
+        ? 'muted'
+        : entry.status === 'UP' || entry.status === 'ACTIVE_BUFF'
+          ? 'mint'
+          : entry.status === 'SPAWNING_SOON'
+            ? 'gold'
+            : '';
+      return `
+        <div class="cockpit-obj-cell">
+          <span class="cockpit-obj-lbl">${label}</span>
+          <span class="cockpit-obj-val ${cls}">${val}</span>
+        </div>
+      `;
+    };
+
+    const baronFallback = m.gameTimeSec < 1200
+      ? `${Math.floor((1200 - m.gameTimeSec) / 60)}:${String((1200 - m.gameTimeSec) % 60).padStart(2, '0')}`
+      : 'VIVO';
+
+    objGrid.innerHTML = [
+      cell('Dragón', dragon, '5:00'),
+      cell(herald?.label || 'Heraldo', herald, m.gameTimeSec >= 1200 ? '—' : '14:00'),
+      cell('Barón', baron, baronFallback),
+      `<div class="cockpit-obj-cell"><span class="cockpit-obj-lbl">Buff Barón</span><span class="cockpit-obj-val ${buff.cls}">${buff.val}</span></div>`,
+    ].join('');
+
+    const extras = list.filter((t) => t.id.startsWith('inhib_') || t.id.startsWith('nexus_'));
+    const extraEl = el('objectiveTimersStrip');
+    if (extraEl) {
+      if (extras.length > 0) {
+        extraEl.classList.remove('hidden');
+        extraEl.innerHTML = extras
+          .map(
+            (tm) => `<span class="obj-timer-pill ${tm.tone || 'ok'}">${tm.icon} ${tm.label}: <strong>${tm.formattedTime}</strong></span>`,
+          )
+          .join('');
+      } else {
+        extraEl.classList.add('hidden');
+      }
+    }
+  }
+
+  // 5. Next Skill Tap Row
+  const sp = m.skillPlan;
+  if (sp) {
+    const titleEl = el('cockpitNextSkillTitle');
+    const subEl = el('cockpitNextSkillSub');
+    const imgEl = el('cockpitNextSpellImg');
+    const key = sp.recommendNowKey || 'Q';
+    const spellMeta = (sp.spells || []).find((s) => s.key === key);
+
+    if (titleEl) {
+      titleEl.innerHTML =
+        sp.unspentPoints > 0
+          ? `Sube tu <span class="cockpit-mint">${key}</span> ahora`
+          : `Próxima habilidad: <span class="cockpit-mint">${key}</span> (Nv ${sp.recommendNowLevel})`;
+    }
+    if (subEl) {
+      subEl.textContent = sp.recommendNowAbilityName
+        ? `${sp.recommendNowAbilityName} · Orden: ${sp.summaryLabel}`
+        : `Orden: ${sp.summaryLabel}`;
+    }
+    if (imgEl) {
+      if (spellMeta?.iconUrl) {
+        imgEl.src = spellMeta.iconUrl;
+        imgEl.classList.remove('hidden');
+      } else {
+        imgEl.classList.add('hidden');
+      }
+    }
+  }
+}
+
+function renderLobbyScoutingCard(m) {
+  const card = el('lobbyScoutingCard');
+  if (!card) return;
+  const list = m.lobbyScouting || [];
+  if (list.length === 0) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+  card.innerHTML = `
+    <div class="section-header" style="margin-bottom: 6px;">
+      <span class="section-title">🔍 SCOUTING RIVAL (MODO REOJO)</span>
+      <span class="muted" style="font-size: 10px;">Amenazas clave</span>
+    </div>
+    <div class="scout-list">
+      ${list
+        .map(
+          (e) => `
+          <div class="scout-row ${e.threatLevel || 'LOW'}">
+            <img src="${e.iconUrl || ''}" alt="${e.championName}" class="scout-img" />
+            <div class="scout-main">
+              <div class="scout-name">${e.championName} <span class="scout-role">${ROLE_FRIENDLY[e.role] || e.role}</span></div>
+              <div class="scout-tags">${(e.tags || []).map((t) => `<span class="scout-tag">${t}</span>`).join('')}</div>
+            </div>
+          </div>
+        `,
+        )
+        .join('')}
+    </div>
+  `;
+}
+
 function renderState(state) {
   currentState = state;
   updateRoleOverrideUi(state.manualRoleOverride || 'AUTO');
@@ -1597,29 +1878,15 @@ function renderState(state) {
     const ts = m.towerState;
 
     el('heroImg').src = m.myChampionIconUrl || '';
-    el('heroTitle').textContent = `${m.myChampion.toUpperCase()} · ${m.myRole} · Nv ${m.myLevel}`;
-    el('heroSub').textContent = `Min ${m.gameTimeFormatted} · CS ${m.csPerMin}/m · Torres ${ts?.allyTowersStanding ?? 11} vs ${ts?.enemyTowersStanding ?? 11}`;
-    el('statGold').textContent = `💰 ${m.currentGold}g`;
+    el('heroTitle').textContent = m.myChampion;
+    el('heroSub').textContent = `${ROLE_FRIENDLY[m.myRole] || m.myRole} · Nivel ${m.myLevel} · ${m.csPerMin} súbditos/m`;
+    el('statGold').textContent = `${m.currentGold}`;
+    const minEl = el('statMinute');
+    if (minEl) minEl.textContent = m.gameTimeFormatted || '0:00';
 
+    renderCockpitAhora(m);
     renderVisualTempoCard(m);
-    const timersEl = el('objectiveTimersStrip');
-    if (timersEl && m.objectiveTimers && m.objectiveTimers.length > 0) {
-      timersEl.classList.remove('hidden');
-      timersEl.innerHTML = m.objectiveTimers
-        .map(
-          (tm) => `
-          <div class="obj-timer-pill ${tm.tone || 'primary'} ${tm.status === 'UP' || tm.status === 'SPAWNING_SOON' || tm.status === 'ACTIVE_BUFF' ? 'urgent' : ''}">
-            <span class="obj-timer-icon">${tm.icon}</span>
-            <span class="obj-timer-lbl">${tm.label}</span>
-            <strong class="obj-timer-val">${tm.formattedTime}</strong>
-            ${tm.detail ? `<span class="obj-timer-detail">${tm.detail}</span>` : ''}
-          </div>
-        `,
-        )
-        .join('');
-    } else if (timersEl) {
-      timersEl.classList.add('hidden');
-    }
+    renderLobbyScoutingCard(m);
     renderGankRiskCard(m);
     const matchupEl = el('matchupPlanCard');
     if (matchupEl && m.matchupPlan) {

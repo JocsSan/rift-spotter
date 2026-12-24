@@ -3,10 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <meta name="theme-color" content="#070B14" />
+    <meta name="theme-color" content="#0f1113" />
     <link rel="manifest" href="/manifest.json" />
-    <link rel="stylesheet" href="/styles.css?v=32" />
-    <title>LoL Copiloto IA · Modo Reojo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css?v=33" />
+    <title>Rift Spotter · Cockpit Táctico</title>
   </head>
   <body>
     <main class="app-shell">
@@ -115,137 +118,195 @@
         </div>
       </section>
 
-      <!-- In-Game View: Approved Modo Reojo v2.1 -->
-      <section id="inGameView" class="hidden" style="display: flex; flex-direction: column; gap: 9px;">
-        <!-- 0. Compact Hero Header -->
-        <div class="card hero-header">
-          <div class="hero-left">
-            <img id="heroImg" alt="Champ" class="hero-avatar" />
-            <div class="hero-text">
-              <div id="heroTitle" class="hero-title">-</div>
-              <div id="heroSub" class="hero-sub">Min 0:00 · CS 0.0/m</div>
+      <!-- In-Game View: Option A · Cockpit Táctico (3-Tab Zero-Scroll Mobile + 2-Col Desktop) -->
+      <section id="inGameView" class="hidden cockpit-view">
+        <!-- 0. Compact Cockpit Header -->
+        <div class="cockpit-header">
+          <div class="cockpit-hero-row">
+            <img id="heroImg" alt="Champ" class="cockpit-avatar" />
+            <div class="cockpit-hero-meta">
+              <div id="heroTitle" class="cockpit-champ-name">-</div>
+              <div id="heroSub" class="cockpit-champ-sub">Min 0:00 · 0.0 súbditos/m</div>
+            </div>
+            <div class="cockpit-num-box" title="Oro actual listo para gastar en tienda">
+              <div id="statGold" class="cockpit-num gold">0</div>
+              <div class="cockpit-num-lbl">oro</div>
+            </div>
+            <div class="cockpit-num-box" title="Tiempo actual de la partida">
+              <div id="statMinute" class="cockpit-num">0:00</div>
+              <div class="cockpit-num-lbl">minuto</div>
             </div>
           </div>
-          <div class="gold-pill" id="statGold">💰 0g</div>
-        </div>
 
-        <div class="role-override-bar in-game" data-role-bar>
-          <span class="role-bar-lbl">🎯 Tu línea:</span>
-          <div class="role-pill-row">
+          <div class="cockpit-role-grid" data-role-bar>
             <button type="button" class="role-pill active" data-role-override="AUTO">Auto</button>
-            <button type="button" class="role-pill" data-role-override="TOP">TOP</button>
-            <button type="button" class="role-pill" data-role-override="JUNGLE">JG</button>
-            <button type="button" class="role-pill" data-role-override="MIDDLE">MID</button>
-            <button type="button" class="role-pill" data-role-override="BOTTOM">ADC</button>
-            <button type="button" class="role-pill" data-role-override="UTILITY">SUP</button>
+            <button type="button" class="role-pill" data-role-override="TOP">Top</button>
+            <button type="button" class="role-pill" data-role-override="JUNGLE">Jungla</button>
+            <button type="button" class="role-pill" data-role-override="MIDDLE">Medio</button>
+            <button type="button" class="role-pill" data-role-override="BOTTOM">Tirador</button>
+            <button type="button" class="role-pill" data-role-override="UTILITY">Soporte</button>
           </div>
         </div>
 
-        <!-- 1. Visual "PLAN AHORA MISMO" Card + Voice Cue -->
-        <div class="card tempo-card">
-          <div class="tempo-top">
-            <span class="tempo-tag">⚡ PLAN AHORA MISMO</span>
-            <button id="speakCueBtn" class="btn btn-sm btn-listen" type="button" title="Escuchar indicación con voz latina">
-              🔈 Escuchar voz
-            </button>
-          </div>
-          <div id="playstyleStanceBar" class="stance-bar hidden"></div>
-          <div id="visualFlowSteps" class="flow-grid"></div>
-          <div id="visualRouteBox" class="route-box"></div>
-          <div id="visualGoalAndVoice" class="goal-voice-stack"></div>
-        </div>
+        <!-- TAB 1: AHORA (Everything urgent fits on 1 screen without infinite scrolling) -->
+        <div id="cockpitPanelAhora" class="cockpit-panel" data-cockpit-panel="ahora">
+          <div class="cockpit-ahora-grid">
+            <!-- Left Column: Stance + Route Stepper -->
+            <div class="cockpit-col">
+              <div class="cockpit-block">
+                <div id="cockpitStancePills" class="cockpit-stance-pills">
+                  <span class="cockpit-stance-pill" data-stance="AGGRESSIVE">Agresivo</span>
+                  <span class="cockpit-stance-pill active" data-stance="BALANCED">Controlado</span>
+                  <span class="cockpit-stance-pill" data-stance="PASSIVE">Pasivo</span>
+                </div>
+                <h2 id="cockpitStanceHeadline" class="cockpit-headline">Alterna campamentos y objetivos</h2>
+                <p id="cockpitStanceReason" class="cockpit-subtext">Esperando datos en vivo de la partida...</p>
+              </div>
 
-        <!-- 1.4. Objective & Structure Timers Strip -->
-        <div id="objectiveTimersStrip" class="card obj-timers-strip hidden"></div>
+              <div id="cockpitRouteBlock" class="cockpit-block cockpit-divider"></div>
 
-        <!-- 1.5. Glanceable Gank Risk Indicator (ADC / TOP / MID / SUP) -->
-        <div id="gankRiskCard" class="card gank-risk-card hidden"></div>
-
-        <!-- 1.6. Matchup Plan by Level (1v1 / 2v2) -->
-        <div id="matchupPlanCard" class="card matchup-plan-card hidden"></div>
-
-        <!-- 2. Red Danger / Counter Strip with Real Enemy Portraits -->
-        <div id="dangerStrip" class="card danger-strip hidden"></div>
-
-        <!-- 3. Classic 4x18 Skill Matrix with Official Icons & Mistake Auto-Correction -->
-        <div class="card">
-          <div class="skill-head">
-            <div class="skill-head-left">
-              <img id="nextSpellImg" alt="Skill" class="next-spell-icon hidden" />
-              <div class="skill-head-text">
-                <div id="skillNowBanner" class="skill-now-title">-</div>
-                <div id="skillMaxSummary" class="skill-max-sub">Max: R &gt; Q &gt; W &gt; E</div>
+              <!-- Compact Voice Cue Strip -->
+              <div class="cockpit-block cockpit-divider">
+                <div class="cockpit-voice-top">
+                  <span class="cockpit-section-kicker">🗣️ INDICACIÓN EN VIVO</span>
+                  <button id="speakCueBtn" class="btn btn-sm btn-listen" type="button" title="Escuchar indicación con voz latina">
+                    🔈 Escuchar
+                  </button>
+                </div>
+                <div id="visualGoalAndVoice" class="goal-voice-stack"></div>
               </div>
             </div>
-            <span id="mistakeBadge" class="mistake-badge hidden">🔄 Ruta auto-corregida</span>
+
+            <!-- Right Column: Buy Now + Objective Timers + Next Skill -->
+            <div class="cockpit-col">
+              <div id="cockpitBuyBlock" class="cockpit-block"></div>
+
+              <div class="cockpit-block cockpit-divider">
+                <div id="cockpitObjGrid" class="cockpit-obj-grid"></div>
+                <div id="objectiveTimersStrip" class="obj-timers-extra hidden"></div>
+              </div>
+
+              <button id="cockpitNextSkillBtn" type="button" class="cockpit-skill-tap cockpit-divider">
+                <img id="cockpitNextSpellImg" alt="Skill" class="cockpit-skill-icon hidden" />
+                <div class="cockpit-skill-copy">
+                  <div id="cockpitNextSkillTitle" class="cockpit-skill-title">Sube tu habilidad</div>
+                  <div id="cockpitNextSkillSub" class="cockpit-skill-sub">Toca para ver la matriz 1–18 y tu build</div>
+                </div>
+                <span class="cockpit-chevron">›</span>
+              </button>
+            </div>
           </div>
-          <div class="matrix-scroll">
-            <div id="classicSkillMatrix" class="classic-matrix"></div>
+
+          <!-- Hidden legacy containers kept synced for existing voice/order hooks -->
+          <div class="hidden" aria-hidden="true">
+            <div id="playstyleStanceBar"></div>
+            <div id="visualFlowSteps"></div>
+            <div id="visualRouteBox"></div>
           </div>
         </div>
 
-        <!-- 4. Buy Now (2-col) + Final Build Roadmap (EARLY ▸ MID ▸ LATE) -->
-        <div class="card buy-build-card">
-          <div class="section-header" style="margin-bottom: 6px;">
-            <span class="section-title">🛒 COMPRAR EN ESTE BACK</span>
-            <span id="liveGoldHint" class="gold-hint"></span>
+        <!-- TAB 2: BUILD Y HABILIDADES -->
+        <div id="cockpitPanelBuild" class="cockpit-panel hidden" data-cockpit-panel="build">
+          <div class="card">
+            <div class="skill-head">
+              <div class="skill-head-left">
+                <img id="nextSpellImg" alt="Skill" class="next-spell-icon hidden" />
+                <div class="skill-head-text">
+                  <div id="skillNowBanner" class="skill-now-title">-</div>
+                  <div id="skillMaxSummary" class="skill-max-sub">Max: R &gt; Q &gt; W &gt; E</div>
+                </div>
+              </div>
+              <span id="mistakeBadge" class="mistake-badge hidden">🔄 Ruta auto-corregida</span>
+            </div>
+            <div class="matrix-scroll">
+              <div id="classicSkillMatrix" class="classic-matrix"></div>
+            </div>
           </div>
-          <div id="buyNowGrid" class="buy-now-grid"></div>
 
-          <div class="eml-divider">
+          <div class="card buy-build-card">
             <div class="section-header" style="margin-bottom: 6px;">
-              <span class="section-title">🏁 RUTA DE BUILD FINAL (EARLY ▸ MID ▸ LATE)</span>
-              <span id="buildNote" class="muted" style="font-size: 10px; font-weight: 700;">6 Ítems</span>
+              <span class="section-title">🛒 COMPRAR EN ESTE BACK</span>
+              <span id="liveGoldHint" class="gold-hint"></span>
             </div>
-            <div class="eml-grid">
-              <div class="eml-col">
-                <div class="eml-col-title">EARLY</div>
-                <div id="colEarly" class="eml-col-list"></div>
+            <div id="buyNowGrid" class="buy-now-grid"></div>
+
+            <div class="eml-divider">
+              <div class="section-header" style="margin-bottom: 6px;">
+                <span class="section-title">🏁 RUTA DE BUILD FINAL (EARLY ▸ MID ▸ LATE)</span>
+                <span id="buildNote" class="muted" style="font-size: 10px; font-weight: 700;">6 Ítems</span>
               </div>
-              <div class="eml-col">
-                <div class="eml-col-title">MID</div>
-                <div id="colMid" class="eml-col-list"></div>
-              </div>
-              <div class="eml-col">
-                <div class="eml-col-title">LATE</div>
-                <div id="colLate" class="eml-col-list"></div>
+              <div class="eml-grid">
+                <div class="eml-col">
+                  <div class="eml-col-title">EARLY</div>
+                  <div id="colEarly" class="eml-col-list"></div>
+                </div>
+                <div class="eml-col">
+                  <div class="eml-col-title">MID</div>
+                  <div id="colMid" class="eml-col-list"></div>
+                </div>
+                <div class="eml-col">
+                  <div class="eml-col-title">LATE</div>
+                  <div id="colLate" class="eml-col-list"></div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </section>
 
-      <!-- 5. Lane + Tower State Strip (Always Visible In-Game) -->
-      <section id="laneRadarCard" class="card hidden">
-        <div class="threat-bar-wrap" style="margin-bottom: 8px;">
-          <div class="threat-header">
-            <span id="threatAdLabel" style="color: #fb923c;" title="AD (Daño Físico): porcentaje de daño físico del equipo rival">AD 50%</span>
-            <span id="threatGoldDiff" style="color: var(--muted);" title="Diferencia aproximada de oro en ítems entre tu equipo y el rival">Equipo: 0g</span>
-            <span id="threatApLabel" style="color: #60a5fa;" title="AP (Daño Mágico): porcentaje de daño mágico del equipo rival">AP 50%</span>
-          </div>
-          <div class="threat-bar">
-            <div id="threatAdBar" class="threat-ad" style="width: 50%;"></div>
-            <div id="threatApBar" class="threat-ap" style="width: 50%;"></div>
-          </div>
-          <div id="threatBadges" class="badges"></div>
+          <section id="adviceCard" class="card advice-card hidden">
+            <div class="advice-meta">
+              <span id="adviceProviderBadge">🧠 Copiloto IA</span>
+              <button id="refreshAdviceBtn" class="btn btn-sm" type="button" title="Actualizar opinión ahora">🔄 Actualizar</button>
+            </div>
+            <div id="adviceHeadline" class="advice-headline"></div>
+            <div id="adviceSpoken" class="advice-spoken"></div>
+            <div id="adviceOptions" class="option-list"></div>
+          </section>
         </div>
 
-        <div class="section-header" style="margin-bottom: 6px;">
-          <span class="section-title">🏰 ESTADO DE LÍNEAS Y TORRES</span>
-          <span id="towerScoreHint" class="muted" style="font-size: 10px; font-weight: 700;"></span>
-        </div>
-        <div id="laneList" class="lane-list"></div>
-      </section>
+        <!-- TAB 3: MAPA Y RIVAL -->
+        <div id="cockpitPanelMapa" class="cockpit-panel hidden" data-cockpit-panel="mapa">
+          <div id="matchupPlanCard" class="card matchup-plan-card hidden"></div>
+          <div id="gankRiskCard" class="card gank-risk-card hidden"></div>
+          <div id="dangerStrip" class="card danger-strip hidden"></div>
+          <div id="lobbyScoutingCard" class="card lobby-scout-card hidden"></div>
 
-      <!-- 6. Compact AI Second-Opinion Card -->
-      <section id="adviceCard" class="card advice-card hidden">
-        <div class="advice-meta">
-          <span id="adviceProviderBadge">🧠 Copiloto IA</span>
-          <button id="refreshAdviceBtn" class="btn btn-sm" type="button" title="Actualizar opinión ahora">🔄 Actualizar</button>
+          <section id="laneRadarCard" class="card hidden">
+            <div class="threat-bar-wrap" style="margin-bottom: 8px;">
+              <div class="threat-header">
+                <span id="threatAdLabel" style="color: #fb923c;" title="AD (Daño Físico): porcentaje de daño físico del equipo rival">AD 50%</span>
+                <span id="threatGoldDiff" style="color: var(--muted);" title="Diferencia aproximada de oro en ítems entre tu equipo y el rival">Equipo: 0g</span>
+                <span id="threatApLabel" style="color: #60a5fa;" title="AP (Daño Mágico): porcentaje de daño mágico del equipo rival">AP 50%</span>
+              </div>
+              <div class="threat-bar">
+                <div id="threatAdBar" class="threat-ad" style="width: 50%;"></div>
+                <div id="threatApBar" class="threat-ap" style="width: 50%;"></div>
+              </div>
+              <div id="threatBadges" class="badges"></div>
+            </div>
+
+            <div class="section-header" style="margin-bottom: 6px;">
+              <span class="section-title">🏰 ESTADO DE LÍNEAS Y TORRES</span>
+              <span id="towerScoreHint" class="muted" style="font-size: 10px; font-weight: 700;"></span>
+            </div>
+            <div id="laneList" class="lane-list"></div>
+          </section>
         </div>
-        <div id="adviceHeadline" class="advice-headline"></div>
-        <div id="adviceSpoken" class="advice-spoken"></div>
-        <div id="adviceOptions" class="option-list"></div>
+
+        <!-- Sticky Bottom 3-Tab Navigation Bar -->
+        <nav id="cockpitBottomNav" class="cockpit-bottom-nav" aria-label="Navegación en partida">
+          <button type="button" class="cockpit-nav-btn active" data-cockpit-tab="ahora">
+            <span class="cockpit-nav-icon">🎯</span>
+            <span>Ahora</span>
+          </button>
+          <button type="button" class="cockpit-nav-btn" data-cockpit-tab="build">
+            <span class="cockpit-nav-icon">🔨</span>
+            <span>Build y Habilidades</span>
+          </button>
+          <button type="button" class="cockpit-nav-btn" data-cockpit-tab="mapa">
+            <span class="cockpit-nav-icon">🗺️</span>
+            <span>Mapa y Rival</span>
+          </button>
+        </nav>
       </section>
 
       <!-- Collapsible Glossary of Acronyms -->

@@ -2087,6 +2087,649 @@ details.demo-drawer > summary {
   font-size: 10px;
 }
 
+/* ==========================================================================
+   OPTION A · COCKPIT TÁCTICO (Barlow / Barlow Condensed + Matte Obsidian)
+   ========================================================================== */
+:root {
+  --cockpit-bg: #0f1113;
+  --cockpit-panel: #1a1d20;
+  --cockpit-line: #2d3236;
+  --cockpit-text: #f3f5f4;
+  --cockpit-muted: #a9b1b4;
+  --cockpit-mint: #6fe3c1;
+  --cockpit-gold: #f2bd52;
+  --cockpit-danger: #ff7768;
+  --font-cockpit: 'Barlow', system-ui, -apple-system, sans-serif;
+  --font-cockpit-num: 'Barlow Condensed', 'Barlow', system-ui, sans-serif;
+}
+
+body {
+  background: var(--cockpit-bg);
+  color: var(--cockpit-text);
+  font-family: var(--font-cockpit);
+}
+
+.app-shell {
+  max-width: 960px;
+  padding-bottom: 78px;
+}
+
+.card {
+  background: var(--cockpit-panel);
+  border-color: var(--cockpit-line);
+}
+
+.cockpit-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.cockpit-header {
+  background: var(--cockpit-bg);
+  border-bottom: 1px solid var(--cockpit-line);
+  padding: 6px 2px 10px;
+  margin-bottom: 4px;
+}
+
+.cockpit-hero-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-bottom: 10px;
+}
+
+.cockpit-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--cockpit-line);
+  flex-shrink: 0;
+}
+
+.cockpit-hero-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.cockpit-champ-name {
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--cockpit-text);
+}
+
+.cockpit-champ-sub {
+  font-size: 12px;
+  color: var(--cockpit-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cockpit-num-box {
+  text-align: right;
+  flex-shrink: 0;
+  min-width: 50px;
+}
+
+.cockpit-num {
+  font-family: var(--font-cockpit-num);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--cockpit-text);
+}
+
+.cockpit-num.gold {
+  color: var(--cockpit-gold);
+}
+
+.cockpit-num-lbl {
+  font-size: 11px;
+  color: var(--cockpit-muted);
+  margin-top: 2px;
+}
+
+.cockpit-role-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.cockpit-role-grid .role-pill {
+  height: 32px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--cockpit-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.cockpit-role-grid .role-pill.active {
+  background: var(--cockpit-text);
+  color: var(--cockpit-bg);
+  font-weight: 700;
+}
+
+.cockpit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cockpit-ahora-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+
+@media (min-width: 768px) {
+  .cockpit-ahora-grid {
+    grid-template-columns: 1fr 1fr;
+    column-gap: 32px;
+    align-items: start;
+  }
+}
+
+.cockpit-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.cockpit-block {
+  padding: 12px 2px;
+}
+
+.cockpit-divider {
+  border-top: 1px solid var(--cockpit-line);
+}
+
+.cockpit-stance-pills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--cockpit-panel);
+}
+
+.cockpit-stance-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--cockpit-muted);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cockpit-stance-pill.active {
+  background: var(--cockpit-text);
+  color: var(--cockpit-bg);
+}
+
+.cockpit-stance-pill.active.aggressive {
+  background: var(--cockpit-mint);
+  color: var(--cockpit-bg);
+}
+
+.cockpit-stance-pill.active.passive {
+  background: var(--cockpit-danger);
+  color: var(--cockpit-bg);
+}
+
+.cockpit-headline {
+  font-family: var(--font-cockpit-num);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.05;
+  margin: 12px 0 6px;
+  color: var(--cockpit-text);
+}
+
+.cockpit-subtext {
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--cockpit-muted);
+  margin: 0;
+}
+
+.cockpit-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cockpit-block-title {
+  font-size: 17px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--cockpit-text);
+}
+
+.cockpit-mint {
+  color: var(--cockpit-mint);
+}
+
+.cockpit-action-pill {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--cockpit-line);
+  background: var(--cockpit-panel);
+  color: var(--cockpit-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cockpit-action-pill:hover {
+  background: var(--cockpit-line);
+}
+
+/* Circular Connected Jungle Stepper */
+.cockpit-stepper {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-top: 2px;
+}
+
+.cockpit-node {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.cockpit-node-line {
+  position: absolute;
+  top: 19px;
+  right: 50%;
+  width: 100%;
+  height: 2px;
+  background: var(--cockpit-line);
+  z-index: 0;
+}
+
+.cockpit-node-line.active {
+  background: var(--cockpit-mint);
+}
+
+.cockpit-node-circle {
+  position: relative;
+  z-index: 1;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid var(--cockpit-line);
+  background: var(--cockpit-bg);
+  color: var(--cockpit-muted);
+  display: grid;
+  place-items: center;
+  font-family: var(--font-cockpit-num);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.cockpit-node.done .cockpit-node-circle {
+  border-color: var(--cockpit-mint);
+  color: var(--cockpit-mint);
+}
+
+.cockpit-node.next .cockpit-node-circle {
+  border-color: var(--cockpit-mint);
+  background: var(--cockpit-mint);
+  color: var(--cockpit-bg);
+}
+
+.cockpit-node-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cockpit-muted);
+  text-align: center;
+}
+
+.cockpit-node.next .cockpit-node-name {
+  color: var(--cockpit-text);
+  font-weight: 700;
+}
+
+/* Buy Now Section */
+.cockpit-mode-tag {
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--cockpit-panel);
+  color: var(--cockpit-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cockpit-buy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.cockpit-buy-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cockpit-item-img {
+  width: 44px;
+  height: 44px;
+  border-radius: 7px;
+  border: 1px solid var(--cockpit-line);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.cockpit-buy-copy {
+  min-width: 0;
+}
+
+.cockpit-item-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cockpit-text);
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cockpit-item-price {
+  font-family: var(--font-cockpit-num);
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--cockpit-gold);
+  line-height: 1.1;
+}
+
+.cockpit-item-price small {
+  font-family: var(--font-cockpit);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cockpit-muted);
+}
+
+.cockpit-buy-cta {
+  width: 100%;
+  height: 42px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.cockpit-buy-cta.ready {
+  background: var(--cockpit-gold);
+  color: var(--cockpit-bg);
+}
+
+.cockpit-buy-cta.waiting {
+  background: var(--cockpit-panel);
+  color: var(--cockpit-text);
+  border: 1px solid var(--cockpit-line);
+}
+
+/* 4-Column Objective Grid */
+.cockpit-obj-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.cockpit-obj-cell {
+  padding: 0 8px;
+  border-left: 1px solid var(--cockpit-line);
+  display: flex;
+  flex-direction: column;
+}
+
+.cockpit-obj-cell:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.cockpit-obj-lbl {
+  font-size: 12px;
+  color: var(--cockpit-muted);
+  white-space: nowrap;
+}
+
+.cockpit-obj-val {
+  font-family: var(--font-cockpit-num);
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--cockpit-text);
+}
+
+.cockpit-obj-val.mint {
+  color: var(--cockpit-mint);
+}
+
+.cockpit-obj-val.gold {
+  color: var(--cockpit-gold);
+}
+
+.cockpit-obj-val.muted {
+  color: var(--cockpit-muted);
+}
+
+.obj-timers-extra {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* Next Skill Tap Row */
+.cockpit-skill-tap {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 2px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--cockpit-line);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cockpit-skill-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 7px;
+  border: 1px solid var(--cockpit-line);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.cockpit-skill-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.cockpit-skill-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--cockpit-text);
+  line-height: 1.15;
+}
+
+.cockpit-skill-sub {
+  font-size: 12px;
+  color: var(--cockpit-muted);
+  margin-top: 2px;
+}
+
+.cockpit-chevron {
+  font-size: 24px;
+  color: var(--cockpit-muted);
+  line-height: 1;
+}
+
+.cockpit-voice-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.cockpit-section-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--cockpit-muted);
+}
+
+.cockpit-combo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cockpit-combo-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--cockpit-panel);
+  font-size: 12px;
+}
+
+.cockpit-combo-trig {
+  color: var(--cockpit-muted);
+}
+
+.cockpit-combo-act {
+  color: var(--cockpit-text);
+  font-weight: 600;
+}
+
+/* Sticky Bottom 3-Tab Navigation Bar */
+.cockpit-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--cockpit-panel);
+  border-top: 1px solid var(--cockpit-line);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.cockpit-nav-btn {
+  height: 58px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: transparent;
+  border: none;
+  color: var(--cockpit-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cockpit-nav-btn.active {
+  color: var(--cockpit-mint);
+}
+
+.cockpit-nav-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+/* Lobby Scouting Card inside Mapa y Rival Tab */
+.scout-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scout-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 17, 19, 0.7);
+  border: 1px solid var(--cockpit-line);
+}
+
+.scout-row.HIGH {
+  border-color: rgba(255, 119, 104, 0.55);
+}
+
+.scout-img {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.scout-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.scout-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--cockpit-text);
+}
+
+.scout-role {
+  font-weight: 500;
+  color: var(--cockpit-muted);
+  margin-left: 4px;
+}
+
+.scout-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.scout-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--cockpit-panel);
+  color: var(--cockpit-text);
+  border: 1px solid var(--cockpit-line);
+}
+
+
 
 
 
