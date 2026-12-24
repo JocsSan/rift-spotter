@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { config } from '../config.js';
-import type { BaseTriggerEvent, JungleDirection, LiveGameData, LiveTrackerContext, RoleOverride, SkillKey } from '../types/lol.js';
+import type { BaseTriggerEvent, JungleDirection, LiveGameData, LiveTrackerContext, Role, RoleOverride, SkillKey } from '../types/lol.js';
 import { localHttpsRequest } from '../utils/localHttps.js';
 
 export class LiveClientMonitorService extends EventEmitter {
@@ -23,6 +23,7 @@ export class LiveClientMonitorService extends EventEmitter {
   private prevWasDeadForReset = false;
   private manualJungleDirection: JungleDirection = 'AUTO';
   private manualRoleOverride: RoleOverride = 'AUTO';
+  private inheritedLcuRole: Role | null = null;
   private trackedProgressChampion = '';
   private backCount = 0;
   private prevTrackHealth = 0;
@@ -65,9 +66,14 @@ export class LiveClientMonitorService extends EventEmitter {
       lastPurchaseGameTimeSec: this.lastPurchaseGameTimeSec,
       manualJungleDirection: this.manualJungleDirection,
       manualRoleOverride: this.manualRoleOverride,
+      inheritedLcuRole: this.inheritedLcuRole ?? undefined,
       backCount: this.backCount,
     });
     return this.trackerContext;
+  }
+
+  setInheritedLcuRole(role: Role | null): void {
+    this.inheritedLcuRole = role && role !== 'UNKNOWN' ? role : null;
   }
 
   setJungleDirectionOverride(direction: JungleDirection): void {
@@ -111,7 +117,14 @@ export class LiveClientMonitorService extends EventEmitter {
     const maxHealth = Math.max(0, stats?.maxHealth ?? 0);
     const currentHealth = Math.max(0, stats?.currentHealth ?? 0);
     const itemSig = me.items
-      .filter((i) => i.slot !== 6)
+      .filter((i) => {
+        if (i.slot === 6) return false;
+        if (i.itemID >= 1090 && i.itemID <= 1094) return false;
+        if (i.itemID >= 1200 && i.itemID <= 1222) return false;
+        if (i.itemID >= 3901 && i.itemID <= 3903) return false;
+        if (i.slot >= 7 && (i.price ?? 0) === 0) return false;
+        return true;
+      })
       .map((i) => `${i.itemID}x${i.count}`)
       .sort()
       .join(',');

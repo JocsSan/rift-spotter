@@ -59,6 +59,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   let autoSetupStatus: AutoSetupStatus | null = null;
   let autopilotEnabled = false;
   let manualRoleOverride: RoleOverride = 'AUTO';
+  let lastLcuAssignedRole: Role | null = null;
 
   // Autopilot deduplication & timers
   let lastAutoAppliedSig = '';
@@ -95,7 +96,12 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     void opggService
       .ensureChampionBuildLoaded(championName, role)
       .then((build) => {
-        if (build) broadcast('state', computeState());
+        if (build) {
+          broadcast('state', computeState());
+          if (getEffectiveChampSelect()?.active) {
+            handleChampSelectAutopilot();
+          }
+        }
       })
       .finally(() => {
         opggRefreshInFlight.delete(key);
@@ -104,6 +110,10 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
   function getEffectiveChampSelect(): LcuChampSelectState | null {
     const raw = lcuConnector.getChampSelectState();
+    if (raw?.active && raw.localAssignedPosition !== 'UNKNOWN') {
+      lastLcuAssignedRole = raw.localAssignedPosition;
+      liveMonitor.setInheritedLcuRole(lastLcuAssignedRole);
+    }
     if (!raw || manualRoleOverride === 'AUTO') return raw;
     const forcedRole: Role = manualRoleOverride;
     return {
@@ -261,9 +271,12 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
     const draftRec = analyzeDraftComposition(cs, patchService, playerStats, opggService);
 
-    // 1. Zero-click Auto-Runes, Shop Item Set & optional Spells whenever local player selects/changes a champion
+    // 1. Zero-click Auto-Runes, Shop Item Set & optional Spells whenever champion, role, OP.GG runes, or draft-reactive item set changes
     if (autoApplySetup && cs.localChampionId > 0 && cs.localChampionName !== 'Sin elegir') {
-      const setupSig = `${cs.localChampionId}:${cs.localAssignedPosition}:${autoApplySpells}:${draftRec.recommendedRunePage.name}`;
+      const itemBlocksSig = draftRec.recommendedItemSet.blocks
+        .map((b) => b.items.map((i) => i.id).join(','))
+        .join('|');
+      const setupSig = `${cs.localChampionId}:${cs.localAssignedPosition}:${autoApplySpells}:${draftRec.recommendedRunePage.selectedPerkIds.join(',')}:${itemBlocksSig}`;
       if (setupSig !== lastAutoAppliedSig) {
         if (setupDebounceTimer) clearTimeout(setupDebounceTimer);
         setupDebounceTimer = setTimeout(() => {
@@ -328,6 +341,8 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   liveMonitor.on('disconnected', () => {
     hasSentInitialGameplan = false;
     manualRoleOverride = 'AUTO';
+    lastLcuAssignedRole = null;
+    liveMonitor.setInheritedLcuRole(null);
     liveMonitor.setRoleOverride('AUTO');
     broadcast('state', computeState());
     setTimeout(() => {
@@ -346,6 +361,11 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   });
 
   lcuConnector.on('champSelectUpdate', () => {
+    const rawCs = lcuConnector.getChampSelectState();
+    if (rawCs?.active && rawCs.localAssignedPosition !== 'UNKNOWN') {
+      lastLcuAssignedRole = rawCs.localAssignedPosition;
+      liveMonitor.setInheritedLcuRole(lastLcuAssignedRole);
+    }
     void playerStats.syncFromLcu(lcuConnector);
     broadcast('state', computeState());
     handleChampSelectAutopilot();
@@ -515,6 +535,8 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     autoSetupStatus = null;
     hasSentInitialGameplan = false;
     manualRoleOverride = 'AUTO';
+    lastLcuAssignedRole = null;
+    liveMonitor.setInheritedLcuRole(null);
     liveMonitor.setRoleOverride('AUTO');
 
     if (scenario === 'off') {

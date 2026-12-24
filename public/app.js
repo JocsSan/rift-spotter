@@ -1098,7 +1098,7 @@ function renderEmlColumn(containerId, items) {
   el(containerId).innerHTML = (items || [])
     .map((it) => {
       const cls = it.owned ? 'owned' : it.isCurrentTarget ? 'target' : '';
-      const note = it.owned ? '✓ LISTO' : it.isCurrentTarget ? '👉 ARMANDO' : `${it.goldTotal}g`;
+      const note = it.statusNote ? it.statusNote : it.owned ? '✓ LISTO' : it.isCurrentTarget ? '👉 ARMANDO' : `${it.goldTotal}g`;
       const tagHtml = it.dynamicTag ? `<div class="eml-item-tag">${it.dynamicTag}</div>` : '';
       return `
         <div class="eml-item ${cls}">
@@ -1194,11 +1194,11 @@ function renderBuyNowAndBuild(snapshot) {
         const compBadge = isComp
           ? `<span class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ${badgeCls}">POR COMP · ${it.dynamicTag || 'SITUACIONAL'}</span>`
           : '';
-        const statusLine = owned
+        const statusLine = it.statusNote ? it.statusNote : owned
           ? 'Ya lo tienes'
           : target
-            ? `Tu siguiente objeto · ${it.goldTotal} de oro`
-            : `${isComp ? 'Adaptado a esta partida' : 'Base de tu campeón'} · ${it.goldTotal} de oro`;
+            ? `Tu siguiente objeto · ${it.goldTotal === 0 ? 'Gratis (Misión)' : `${it.goldTotal} de oro`}`
+            : `${isComp ? 'Adaptado a esta partida' : 'Base de tu campeón'} · ${it.goldTotal === 0 ? 'Gratis (Misión)' : `${it.goldTotal} de oro`}`;
         const whyLine = it.compReason
           ? `<span class="block pt-0.5 text-[12px] leading-snug text-texto/85">Por qué: ${it.compReason}</span>`
           : '';
@@ -1217,6 +1217,31 @@ function renderBuyNowAndBuild(snapshot) {
           </li>`;
       })
       .join('') || '<li class="text-sm text-suave">Sin ruta de build para tu rol aún.</li>';
+
+  // Alternativas flexibles (Anti-escudos, meta, misiones gratis, etc.)
+  const altSec = el('buildAltSection');
+  const altList = el('buildAltList');
+  const alts = snapshot.buildAlternatives || [];
+  if (altSec && altList) {
+    altSec.classList.toggle('hidden', alts.length === 0);
+    altList.innerHTML = alts
+      .map((alt) => {
+        const replaceTxt = alt.replacesItemName ? ` (en vez de ${alt.replacesItemName})` : '';
+        const altCostTxt = alt.goldTotal === 0 ? 'Gratis (Misión)' : `${alt.goldTotal}g`;
+        return `
+          <div class="flex items-start gap-3 rounded-lg border border-linea bg-panel/60 p-2">
+            <img src="${alt.iconUrl}" alt="${alt.name}" class="size-9 shrink-0 rounded-md" />
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[14px] font-semibold">${alt.name} · ${altCostTxt}</span>
+                <span class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold bg-oro/15 text-oro">${alt.badge}</span>
+              </div>
+              <span class="block pt-0.5 text-[12px] leading-snug text-texto/85">${alt.whenToBuy}${replaceTxt}</span>
+            </div>
+          </div>`;
+      })
+      .join('');
+  }
 
   const first = (snapshot.candidateItems || [])[0];
   el('buyHint').innerHTML = `Con tus ${gold} de oro: <b class="font-semibold text-texto">${first ? first.name : 'espera tu próxima compra'}</b>${first?.reasonTag ? ` <span class="text-acento">(${first.reasonTag})</span>` : ''}.`;
@@ -2126,8 +2151,12 @@ function renderState(state) {
 
     const tBadges = [];
     if (t.needsAntiHeal) tBadges.push('<span class="badge badge-danger">🩸 Cortacuras</span>');
+    if (t.needsAntiShield) tBadges.push('<span class="badge badge-gold">🛡️ Anti-Escudos</span>');
     if (t.needsArmorPen) tBadges.push('<span class="badge badge-gold">🗡️ Pen. Armadura</span>');
     if (t.needsMagicPen) tBadges.push('<span class="badge badge-cyan">🔮 Pen. Mágica</span>');
+    for (const om of t.offMetaAlerts || []) {
+      tBadges.push(`<span class="badge badge-cyan">${om}</span>`);
+    }
     el('threatBadges').innerHTML = tBadges.join('');
 
     if (ts) {

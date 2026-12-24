@@ -190,6 +190,8 @@ export interface EnemyThreatEntry {
   assists: number;
   itemGoldSpent: number;
   damageProfile: DamageProfile;
+  detectedBuildLabel?: string;
+  isOffMetaBuild?: boolean;
   threatWeight: number;
   highHealing: boolean;
   isTank: boolean;
@@ -206,6 +208,7 @@ export interface ThreatAnalysis {
   needsArmorPen: boolean;
   needsMagicPen: boolean;
   healingThreatScore: number;
+  offMetaAlerts?: string[];
   topEnemyThreats: EnemyThreatEntry[];
   enemies: EnemyThreatEntry[];
 }
@@ -328,6 +331,7 @@ export interface LiveTrackerContext {
   lastPurchaseGameTimeSec?: number;
   manualJungleDirection?: JungleDirection;
   manualRoleOverride?: RoleOverride;
+  inheritedLcuRole?: Role;
   backCount?: number;
   /** Memoria de histéresis de la postura (se reinicia al cambiar de campeón o partida). */
   stanceMemory?: StanceMemory;
@@ -411,8 +415,20 @@ export interface BuildRouteStep {
   owned: boolean;
   isCurrentTarget: boolean;
   dynamicTag?: string;
-  compReason?: string;
+﻿  compReason?: string;
   isCompAdapted?: boolean;
+  statusNote?: string;
+  isQuestEvolution?: boolean;
+}
+
+export interface BuildAlternativeOption {
+  itemId: number;
+  name: string;
+  goldTotal: number;
+  iconUrl: string;
+  badge: string;
+  whenToBuy: string;
+  replacesItemName?: string;
 }
 
 export interface ObjectiveTimerEntry {
@@ -491,6 +507,7 @@ export interface GameMathSnapshot {
     mid: BuildRouteStep[];
     late: BuildRouteStep[];
   };
+  buildAlternatives?: BuildAlternativeOption[];
   candidateItems: CandidateItem[];
   recentObjectives: string[];
 }
