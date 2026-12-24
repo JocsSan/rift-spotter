@@ -418,6 +418,19 @@ export interface BaronBuffState {
   holders: string[];
 }
 
+export interface MatchupLevelPlan {
+  myChampion: string;
+  enemyChampion: string;
+  enemyIconUrl: string;
+  role: Role;
+  difficulty: 'FAVORABLE' | 'SKILL' | 'TOUGH';
+  difficultyBadge: string;
+  lv1to3: string;
+  lv6Spike: string;
+  firstItemSpike: string;
+  keyThreatTip: string;
+}
+
 export interface GameMathSnapshot {
   patchVersion: string;
   dataSource?: string;gameTimeSec: number;
@@ -445,6 +458,7 @@ export interface GameMathSnapshot {
   gankRisk?: GankRiskAssessment;
   objectiveTimers?: ObjectiveTimerEntry[];
   baronBuff?: BaronBuffState | null;
+  matchupPlan?: MatchupLevelPlan | null;
   tacticalPlan: GlanceableTacticalPlan;
   skillPlan: SkillOrderPlan;
   buildRoute: BuildRouteStep[];

@@ -1482,6 +1482,30 @@ function renderState(state) {
       timersEl.classList.add('hidden');
     }
     renderGankRiskCard(m);
+    const matchupEl = el('matchupPlanCard');
+    if (matchupEl && m.matchupPlan) {
+      const mp = m.matchupPlan;
+      matchupEl.classList.remove('hidden');
+      matchupEl.innerHTML = `
+        <div class="matchup-head">
+          <div class="matchup-head-left">
+            <img src="${mp.enemyIconUrl || ''}" alt="${mp.enemyChampion}" class="matchup-enemy-img" />
+            <div>
+              <div class="matchup-title">⚔️ Plan vs ${mp.enemyChampion} (${mp.role})</div>
+              <span class="matchup-diff-pill ${mp.difficulty}">${mp.difficultyBadge}</span>
+            </div>
+          </div>
+        </div>
+        <div class="matchup-grid">
+          <div class="matchup-row"><strong>Nv 1–3:</strong> ${mp.lv1to3}</div>
+          <div class="matchup-row"><strong>Nv 6:</strong> ${mp.lv6Spike}</div>
+          <div class="matchup-row"><strong>1er Ítem:</strong> ${mp.firstItemSpike}</div>
+          <div class="matchup-row tip">${mp.keyThreatTip}</div>
+        </div>
+      `;
+    } else if (matchupEl) {
+      matchupEl.classList.add('hidden');
+    }
     renderDangerStrip(m);
     renderClassicSkillMatrix(m.skillPlan);
     renderBuyNowAndBuild(m);

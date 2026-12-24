@@ -1840,3 +1840,70 @@ details.demo-drawer > summary {
   opacity: 0.85;
 }
 
+/* Matchup Plan by Level Card */
+.matchup-plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.matchup-head-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.matchup-enemy-img {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  object-fit: cover;
+}
+
+.matchup-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.matchup-diff-pill {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+}
+
+.matchup-diff-pill.TOUGH {
+  background: rgba(220, 38, 38, 0.22);
+  color: #fecaca;
+}
+
+.matchup-diff-pill.FAVORABLE {
+  background: rgba(16, 185, 129, 0.22);
+  color: #a7f3d0;
+}
+
+.matchup-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.matchup-row {
+  font-size: 11px;
+  color: #cbd5e1;
+  line-height: 1.3;
+}
+
+.matchup-row.tip {
+  color: #fde68a;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+

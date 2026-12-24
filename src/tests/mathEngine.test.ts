@@ -933,4 +933,17 @@ test('Explainable Draft: computes teamScalingCurve, factorBreakdown/estimatedWin
   assert.ok(report.JUNGLE.gaps.some((g) => g.includes('Tanque')));
 });
 
+test('Matchup Plan by Level: generates lv1to3, lv6Spike, firstItemSpike, and keyThreatTip for direct lane opponent', () => {
+  const patchService = new PatchSyncService();
+  const topLive = getDemoScenario('jungle_midgame').liveData!;
+  const snap = buildGameMathSnapshot(topLive, patchService);
+  assert.ok(snap.matchupPlan, 'matchupPlan should be populated when direct lane opponent exists');
+  assert.ok(snap.matchupPlan!.enemyChampion.length > 0);
+  assert.ok(snap.matchupPlan!.lv1to3.length > 10);
+  assert.ok(snap.matchupPlan!.lv6Spike.length > 10);
+  assert.ok(snap.matchupPlan!.firstItemSpike.length > 10);
+  assert.ok(snap.matchupPlan!.keyThreatTip.length > 10);
+});
+
+
 

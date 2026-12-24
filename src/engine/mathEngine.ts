@@ -29,6 +29,7 @@ import type {
   LiveGameData,
   LivePlayer,
   LiveTrackerContext,
+  MatchupLevelPlan,
   ObjectiveTimerEntry,
   PlaystyleStance,
   Role,
@@ -2249,6 +2250,82 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
   return { objectiveTimers: timers.slice(0, 5), baronBuff, voiceAlert };
 }
 
+export function computeMatchupLevelPlan(
+  me: LivePlayer,
+  myRole: Role,
+  laneDeltas: LanePowerDelta[],
+  patchService: PatchSyncService,
+  opggBuild?: OpggChampionBuild | null,
+): MatchupLevelPlan | null {
+  const myLane = laneDeltas.find((l) => l.role === myRole);
+  const enemyName = myLane?.enemyChampion;
+  if (!enemyName || enemyName === 'Desconocido') return null;
+
+  const myTags = patchService.getChampionTags(me.championName);
+  const enemyTags = patchService.getChampionTags(enemyName);
+  const weakCounterHit = opggBuild?.weakCounters?.find((w) => normKey(w.championName) === normKey(enemyName));
+
+  let difficulty: MatchupLevelPlan['difficulty'] = 'SKILL';
+  if (weakCounterHit && weakCounterHit.counterWinRatePct >= 52) {
+    difficulty = 'TOUGH';
+  } else if (myTags.scaling === 'EARLY' && enemyTags.scaling === 'LATE') {
+    difficulty = 'FAVORABLE';
+  } else if (myTags.scaling === 'LATE' && enemyTags.scaling === 'EARLY') {
+    difficulty = 'TOUGH';
+  }
+
+  const difficultyBadge =
+    difficulty === 'TOUGH'
+      ? weakCounterHit
+        ? `⚠️ Counter (${weakCounterHit.counterWinRatePct}% WR rival)`
+        : '⚠️ Matchup Difícil'
+      : difficulty === 'FAVORABLE'
+        ? '✅ Ventaja Early'
+        : '⚖️ Matchup de Habilidad';
+
+  const lv1to3 =
+    difficulty === 'TOUGH'
+      ? `Prioriza farmear seguro y mantener la oleada cerca de tu torre; evita trades largos contra ${enemyName}.`
+      : difficulty === 'FAVORABLE'
+        ? `Busca presión de oleada y trades cortos al subir a Nv 2 antes que ${enemyName}.`
+        : `Intercambia solo cuando ${enemyName} gaste su habilidad principal en minions; controla el rebote de oleada.`;
+
+  const lv6Spike =
+    enemyTags.hasHardCC
+      ? `Cuidado al Nv 6: ${enemyName} tiene all-in con CC duro. Guarda movilidad o Flash para su combo.`
+      : myTags.scaling === 'EARLY'
+        ? `Al Nv 6 tienes ventana fuerte de kill o roam; fuerza pelea si tienes ventaja de vida.`
+        : `Al Nv 6 respeta su definitiva y prioriza push limpio para rotar con tu jungla.`;
+
+  const firstItemSpike =
+    myTags.scaling === 'LATE'
+      ? `Tu pico real llega en 1-2 ítems; si sales parejo en CS de línea, escalas mejor que ${enemyName}.`
+      : enemyTags.isTank
+        ? `Con tu 1er ítem prioriza trades sostenidos o penetración; no desperdicies todo tu burst en su armadura.`
+        : `Con 1er ítem completo busca forzar peleas en río/objetivos antes de que ${enemyName} cierre su core.`;
+
+  const keyThreatTip = enemyTags.highHealing
+    ? `🩸 ${enemyName} se cura mucho: contempla Cortacuras (800g) si empatas o vas detrás.`
+    : enemyTags.hasHardCC
+      ? `⛓️ Respeta el CC de ${enemyName}: no sobreextiendas sin visión del jungla rival.`
+      : enemyTags.hasMobility
+        ? `💨 ${enemyName} tiene alta movilidad: guarda tu CC/engage para cuando gaste su dash.`
+        : `🎯 Trackea sus cooldowns clave y castiga cada vez que falle su poke.`;
+
+  return {
+    myChampion: me.championName,
+    enemyChampion: enemyName,
+    enemyIconUrl: patchService.getChampionIconUrl(enemyName),
+    role: myRole,
+    difficulty,
+    difficultyBadge,
+    lv1to3,
+    lv6Spike,
+    firstItemSpike,
+    keyThreatTip,
+  };
+}
+
 export function buildGameMathSnapshot(
   liveData: LiveGameData,
   patchService: PatchSyncService,
@@ -2301,6 +2378,7 @@ export function buildGameMathSnapshot(
     patchService,
   });
   const { objectiveTimers, baronBuff, voiceAlert: objectiveVoiceAlert } = computeObjectiveTimers(liveData);
+  const matchupPlan = computeMatchupLevelPlan(me, myRole, laneDeltas, patchService, opggBuild);
   const tacticalPlan = computeGlanceableTacticalPlan({
     me,
     myRole,
@@ -2357,6 +2435,7 @@ export function buildGameMathSnapshot(
     gankRisk,
     objectiveTimers,
     baronBuff,
+    matchupPlan,
     tacticalPlan,
     skillPlan,
     buildRoute,
