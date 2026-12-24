@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hasMutualExclusivityConflict } from '../engine/itemExclusivity.js';
+import { deduplicateExclusiveItemList, hasMutualExclusivityConflict } from '../engine/itemExclusivity.js';
 import {
   analyzeDraftComposition,
   buildDeterministicFallbackAdvice,
@@ -10,8 +10,14 @@ import {
   computeCandidateItems,
   computeLanePowerDeltas,
   computeThreatAnalysis,
+  isPlayerFullBuild,
+  resolveTeamRoles,
 } from '../engine/mathEngine.js';
-import { getOrderedChampionBuildPlan } from '../engine/runeAndBuildBuilder.js';
+import {
+  buildChampionRuneAndItemSetup,
+  getOrderedChampionBuildPlan,
+  recommendSupportQuestEvolution,
+} from '../engine/runeAndBuildBuilder.js';
 import { buildSkillOrderPlan } from '../engine/skillOrderBuilder.js';
 import { getDemoScenario } from '../services/mockScenarios.js';
 import { parseOpggConstructorText } from '../services/opggMetaService.js';
@@ -832,4 +838,1205 @@ test('GankRiskAssessment tracks Ally Jungler gank window (READY near Top, BUSY_O
   };
   const snapDanger = buildGameMathSnapshot(dangerLaneGame, patchService);
   assert.equal(snapDanger.gankRisk?.allyJungler?.status, 'DANGER_1V2');
+});
+
+test('Spellblade exclusivity blocks Trinity + Essence Reaver, Season 2026 allows multi-Tear, and Crit TOP swaps LDR -> Mortal Reminder', () => {
+  // 1. Spellblade ("Brillo"): Trinity (3078) + Essence Reaver (3508) strictly conflict, while Sheen (3057) upgrades cleanly
+  assert.equal(hasMutualExclusivityConflict(3508, [3078], patchService), true);
+  assert.equal(hasMutualExclusivityConflict(3078, [3508], patchService), true);
+  assert.equal(hasMutualExclusivityConflict(3078, [3057], patchService), false);
+  assert.equal(hasMutualExclusivityConflict(3508, [3057], patchService), false);
+
+  // 2. Season 2026 Multi-Tear rule: full build plans allow 2 Tear upgrades, and stacked Muramana (3042) allows buying another Tear
+  assert.deepEqual(deduplicateExclusiveItemList([3004, 3003], [], patchService), [3004, 3003]);
+  assert.equal(hasMutualExclusivityConflict(3003, [3042], patchService), false);
+  assert.equal(hasMutualExclusivityConflict(3070, [3042], patchService), false);
+  // Holding unstacked Manamune (3004) blocks simultaneously buying unstacked Archangel's (3003) in live shop
+  assert.equal(hasMutualExclusivityConflict(3003, [3004], patchService), true);
+  // Upgrading owned Tear (3070) into Manamune (3004) is allowed
+  assert.equal(hasMutualExclusivityConflict(3004, [3070], patchService), false);
+
+  // 3. Gangplank TOP with Trinity (3078) + Executioner's (3123) vs high-healing enemies:
+  //    - drops Essence Reaver (3508) due to Spellblade conflict
+  //    - swaps Lord Dominik (3036) in-place to Mortal Reminder (3033) instead of asking for both!
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+  const testPatch = new PatchSyncService();
+  const origIsValid = testPatch.isValidItemId.bind(testPatch);
+  const origGetItem = testPatch.getItemById.bind(testPatch);
+  const extraItems: Record<number, { name: string; gold: number; isAntiHeal?: boolean; isArmorPen?: boolean; from?: string[] }> = {
+    3078: { name: 'Fuerza de la Trinidad', gold: 3333, from: ['3057'] },
+    3508: { name: 'Saqueador de Esencias', gold: 2900, from: ['3057'] },
+    3033: { name: 'Recordatorio Mortal', gold: 3300, isAntiHeal: true, isArmorPen: true, from: ['3123', '3035'] },
+    6699: { name: 'Espada Cicloespada Voltaica', gold: 3000 },
+  };
+  testPatch.isValidItemId = (id) => Boolean(extraItems[id]) || origIsValid(id);
+  testPatch.getItemById = (id) =>
+    extraItems[id]
+      ? {
+          id,
+          name: extraItems[id].name,
+          plaintext: extraItems[id].name,
+          description: extraItems[id].name,
+          goldTotal: extraItems[id].gold,
+          goldBase: extraItems[id].gold,
+          purchasable: true,
+          tags: ['Damage', 'CriticalStrike'],
+          stats: { FlatPhysicalDamageMod: 45 },
+          from: extraItems[id].from ?? [],
+          into: [],
+          isBoots: false,
+          isAntiHeal: Boolean(extraItems[id].isAntiHeal),
+          isArmor: false,
+          isMagicResist: false,
+          isArmorPen: Boolean(extraItems[id].isArmorPen),
+          isMagicPen: false,
+          isSupportItem: false,
+          iconUrl: '',
+        }
+      : origGetItem(id);
+
+  const gpOpgg = {
+    championName: 'Gangplank',
+    role: 'TOP' as Role,
+    source: 'opgg' as const,
+    fetchedAt: new Date().toISOString(),
+    starterIds: [1055, 2003],
+    bootsId: 3047,
+    coreItemIds: [3508, 6676, 3031],
+    fourthItemIds: [3031, 3036, 6673],
+    fifthItemIds: [6699, 3026],
+    runePage: null,
+    skillOrder: ['Q', 'E', 'W'] as Array<'Q' | 'W' | 'E' | 'R'>,
+    summonerSpellIds: [4, 14] as [number, number],
+    weakCounters: [],
+  };
+
+  const gpLive: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 960 },
+    allPlayers: base.allPlayers.map((p) => {
+      if (p.championName === 'Urgot') {
+        return {
+          ...p,
+          championName: 'Gangplank',
+          items: [
+            { canUse: false, consumable: false, count: 1, displayName: 'Fuerza de la Trinidad', itemID: 3078, price: 3333, rawDescription: '', rawDisplayName: '', slot: 0 },
+            { canUse: false, consumable: false, count: 1, displayName: 'El Llamado del Verdugo', itemID: 3123, price: 800, rawDescription: '', rawDisplayName: '', slot: 1 },
+          ],
+        };
+      }
+      if (p.championName === 'Vladimir') {
+        return { ...p, scores: { ...p.scores, kills: 6, deaths: 1 } };
+      }
+      return p;
+    }),
+  };
+
+  const threat = computeThreatAnalysis(gpLive, testPatch);
+  assert.equal(threat.needsAntiHeal, true);
+  const route = computeBuildRoute(gpLive, testPatch, 'TOP', threat, gpOpgg);
+  const routeIds = route.map((s) => s.itemId);
+  assert.ok(routeIds.includes(3078), 'Owned Trinity Force (3078) must be preserved');
+  assert.equal(routeIds.includes(3508), false, 'Essence Reaver (3508) must be dropped when Trinity (3078) is owned');
+  assert.ok(routeIds.includes(3033), 'Mortal Reminder (3033) must be in route for Crit Gangplank with Executioner/AntiHeal');
+  assert.equal(routeIds.includes(3036), false, 'Lord Dominik (3036) must NOT coexist with Mortal Reminder (3033)');
+});
+
+test('Live enemy build mutation detects Full-AP Malphite & Hybrid Volibear and generates reactive alternatives', () => {
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+  const testPatch = new PatchSyncService();
+  const origIsValid = testPatch.isValidItemId.bind(testPatch);
+  const origGetItem = testPatch.getItemById.bind(testPatch);
+  const origGetTags = testPatch.getChampionTags.bind(testPatch);
+  testPatch.isValidItemId = (id) => id === 3089 || origIsValid(id);
+  testPatch.getItemById = (id) =>
+    id === 3089
+      ? {
+          id: 3089,
+          name: 'Sombrero Mortífero de Rabadon',
+          plaintext: 'Sombrero Mortífero de Rabadon',
+          description: 'Sombrero Mortífero de Rabadon',
+          goldTotal: 3600,
+          goldBase: 1100,
+          purchasable: true,
+          tags: ['SpellDamage'],
+          stats: { FlatMagicDamageMod: 130 },
+          from: [],
+          into: [],
+          isBoots: false,
+          isAntiHeal: false,
+          isArmor: false,
+          isMagicResist: false,
+          isArmorPen: false,
+          isMagicPen: false,
+          isSupportItem: false,
+          iconUrl: '',
+        }
+      : origGetItem(id);
+  testPatch.getChampionTags = (name) =>
+    name.toLowerCase() === 'volibear'
+      ? {
+          championKey: 'volibear',
+          name: 'Volibear',
+          damageProfile: 'TANK',
+          hasHardCC: true,
+          hasMobility: false,
+          highHealing: true,
+          isTank: true,
+          scaling: 'MID',
+          roles: ['TOP', 'JUNGLE'],
+        }
+      : origGetTags(name);
+
+  const mutatedGame: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1020 },
+    allPlayers: base.allPlayers.map((p) => {
+      if (p.championName === 'Darius') {
+        // Malphite (normally TANK) builds Full AP (Rabadon 3089, 0 armor items)
+        return {
+          ...p,
+          championName: 'Malphite',
+          items: [
+            { canUse: false, consumable: false, count: 1, displayName: 'Sombrero Mortífero de Rabadon', itemID: 3089, price: 3600, rawDescription: '', rawDisplayName: '', slot: 0 },
+          ],
+        };
+      }
+      if (p.championName === 'Lee Sin') {
+        // Volibear (normally TANK) builds Hybrid (AP 3089 + AD 3071)
+        return {
+          ...p,
+          championName: 'Volibear',
+          items: [
+            { canUse: false, consumable: false, count: 1, displayName: 'Sombrero Mortífero de Rabadon', itemID: 3089, price: 3600, rawDescription: '', rawDisplayName: '', slot: 0 },
+            { canUse: false, consumable: false, count: 1, displayName: 'Cuchilla Oscura', itemID: 3071, price: 3000, rawDescription: '', rawDisplayName: '', slot: 1 },
+          ],
+        };
+      }
+      return p;
+    }),
+  };
+
+  const snap = buildGameMathSnapshot(mutatedGame, testPatch);
+  const malph = snap.threatAnalysis.enemies.find((e) => e.championName === 'Malphite');
+  const voli = snap.threatAnalysis.enemies.find((e) => e.championName === 'Volibear');
+  assert.ok(malph);
+  assert.equal(malph.damageProfile, 'AP');
+  assert.equal(malph.isTank, false);
+  assert.equal(malph.isOffMetaBuild, true);
+
+  assert.ok(voli);
+  assert.equal(voli.damageProfile, 'HYBRID');
+  assert.equal(voli.isOffMetaBuild, true);
+
+  assert.ok((snap.threatAnalysis.offMetaAlerts ?? []).some((a) => /Malphite va AP/i.test(a)));
+  assert.ok((snap.threatAnalysis.offMetaAlerts ?? []).some((a) => /Volibear va Híbrido/i.test(a)));
+  assert.ok((snap.buildAlternatives ?? []).length >= 1, 'Expected dynamic build alternatives');
+  assert.ok(
+    (snap.buildAlternatives ?? []).some((a) => /MALPHITE|VOLIBEAR/i.test(a.badge)),
+    `Expected reactive counter alternative vs mutated Malphite/Volibear, got: ${(snap.buildAlternatives ?? []).map((a) => a.badge).join(', ')}`,
+  );
+});
+
+test('resolveTeamRoles resolves 5v5 flex picks without Smite as non-JUNGLE, tracks true enemy Jungler, and prevents self-gank target', () => {
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const mkSpell = (displayName: string, rawDisplayName: string) => ({ displayName, rawDisplayName });
+
+  // 1. Warwick TOP without Smite (with Teleport) + ally Lee Sin with Smite + enemy Talon with Smite + enemy Warwick TOP without Smite
+  const flexGame: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 300 },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        championName: 'Warwick',
+        position: '',
+        items: [],
+        summonerName: 'TuJugador',
+        riotIdGameName: 'TuJugador',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Teleportación', 'SummonerTeleport'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[1],
+        championName: 'Lee Sin',
+        position: '',
+        items: [],
+        summonerName: 'AllyJgl',
+        riotIdGameName: 'AllyJgl',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Aplastar', 'SummonerSmite'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[2],
+        championName: 'Brand',
+        position: '',
+        items: [],
+        summonerName: 'AllyMid',
+        riotIdGameName: 'AllyMid',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Prender', 'SummonerDot'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[3],
+        championName: 'Jinx',
+        position: '',
+        items: [],
+        summonerName: 'AllyAdc',
+        riotIdGameName: 'AllyAdc',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Barrera', 'SummonerBarrier'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[4],
+        championName: 'Thresh',
+        position: '',
+        items: [{ canUse: false, consumable: false, count: 1, displayName: 'Mapamundi', itemID: 3865, price: 400, rawDescription: '', rawDisplayName: '', slot: 0 }],
+        summonerName: 'AllySup',
+        riotIdGameName: 'AllySup',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Extenuación', 'SummonerExhaust'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[5],
+        championName: 'Warwick',
+        position: '',
+        items: [],
+        summonerName: 'EnemyTop',
+        riotIdGameName: 'EnemyTop',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Teleportación', 'SummonerTeleport'),
+        },
+        team: 'CHAOS',
+      },
+      {
+        ...base.allPlayers[6],
+        championName: 'Talon',
+        position: '',
+        items: [],
+        summonerName: 'EnemyJgl',
+        riotIdGameName: 'EnemyJgl',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Aplastar', 'SummonerSmite'),
+        },
+        team: 'CHAOS',
+      },
+      {
+        ...base.allPlayers[7],
+        championName: 'Ahri',
+        position: '',
+        items: [],
+        summonerName: 'EnemyMid',
+        riotIdGameName: 'EnemyMid',
+        team: 'CHAOS',
+      },
+      {
+        ...base.allPlayers[8],
+        championName: 'Caitlyn',
+        position: '',
+        items: [],
+        summonerName: 'EnemyAdc',
+        riotIdGameName: 'EnemyAdc',
+        team: 'CHAOS',
+      },
+      {
+        ...base.allPlayers[9],
+        championName: 'Lux',
+        position: '',
+        items: [{ canUse: false, consumable: false, count: 1, displayName: 'Mapamundi', itemID: 3865, price: 400, rawDescription: '', rawDisplayName: '', slot: 0 }],
+        summonerName: 'EnemySup',
+        riotIdGameName: 'EnemySup',
+        team: 'CHAOS',
+      },
+    ],
+  };
+
+  const allyRoles = resolveTeamRoles(flexGame.allPlayers.slice(0, 5), patchService);
+  assert.equal(allyRoles.get(flexGame.allPlayers[0]), 'TOP');
+  assert.equal(allyRoles.get(flexGame.allPlayers[1]), 'JUNGLE');
+  assert.equal(allyRoles.get(flexGame.allPlayers[2]), 'MIDDLE');
+  assert.equal(allyRoles.get(flexGame.allPlayers[3]), 'BOTTOM');
+  assert.equal(allyRoles.get(flexGame.allPlayers[4]), 'UTILITY');
+
+  const snap = buildGameMathSnapshot(flexGame, patchService);
+  assert.equal(snap.myRole, 'TOP', 'Warwick without Smite must be resolved as TOP, not JUNGLE');
+  assert.equal(snap.gankRisk?.applicable, true, 'Gank risk radar must be active for Warwick TOP');
+  assert.equal(snap.gankRisk?.enemyJunglerName, 'Talon', 'Enemy Jungler must be Talon (Smite), not Warwick TOP');
+  assert.equal(snap.gankRisk?.allyJungler?.championName, 'Lee Sin', 'Ally Jungler must be Lee Sin (Smite)');
+  assert.ok(snap.candidateItems.every((c) => ![1101, 1102, 1103].includes(c.itemId)), 'Must NEVER suggest Jungle pet without Smite');
+
+  // 2. Practice Tool 1v0: Warwick without Smite must STILL never be assigned JUNGLE
+  const pt1v0: LiveGameData = {
+    ...flexGame,
+    allPlayers: [flexGame.allPlayers[0]],
+  };
+  const ptSnap = buildGameMathSnapshot(pt1v0, patchService);
+  assert.equal(ptSnap.myRole, 'TOP');
+
+  // 3. Jungler bestLane must never target JUNGLE (themselves!)
+  const jgBase = getDemoScenario('jungle_midgame').liveData;
+  assert.ok(jgBase);
+  const jgSnap = buildGameMathSnapshot(jgBase, patchService);
+  assert.doesNotMatch(jgSnap.tacticalPlan.goalBanner.leftBadge, /JUNGLE/i);
+  assert.doesNotMatch(jgSnap.tacticalPlan.goalBanner.leftText, new RegExp(jgSnap.myChampion, 'i'));
+});
+
+test('Full Build mode (6 completed slots) suppresses components & shouldBackNow and suggests matching 500g Elixir', () => {
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const mkFull = (id: number, name: string, slot: number, price = 3000) => ({
+    canUse: false, consumable: false, count: 1, displayName: name, itemID: id, price, rawDescription: '', rawDisplayName: '', slot,
+  });
+
+  // 1. Bruiser Full Build (Warwick TOP with HP items + 10,713g) -> Elixir de Hierro (2138), NO Sorbechizos (3155), NO shouldBackNow
+  const bruiserFull: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 943 },
+    activePlayer: { ...base.activePlayer, currentGold: 10713, level: 11 },
+    allPlayers: base.allPlayers.map((p) =>
+      p.championName === 'Urgot'
+        ? {
+            ...p,
+            championName: 'Warwick',
+            position: 'TOP',
+            items: [
+              mkFull(3071, 'Cuchilla Oscura', 0, 3000),
+              mkFull(3111, 'Botas de Mercurio', 1, 1250),
+              mkFull(3075, 'Cota de Espinas', 2, 2700),
+              mkFull(3065, 'Apariencia Espiritual', 3, 2900),
+              mkFull(3748, 'Hidra Titánica', 4, 3300),
+              mkFull(6333, 'Danza de la Muerte', 5, 3300),
+            ],
+          }
+        : p,
+    ),
+  };
+
+  assert.equal(isPlayerFullBuild(bruiserFull.allPlayers[0], patchService), true);
+  const snapFull = buildGameMathSnapshot(bruiserFull, patchService);
+  assert.equal(snapFull.candidateItems.length, 1);
+  assert.equal(snapFull.candidateItems[0].itemId, 2138, 'Bruiser/Tank full build should get Elixir de Hierro (2138)');
+  assert.equal(snapFull.candidateItems.some((c) => c.itemId === 3155 || c.isComponent), false);
+  assert.equal(snapFull.tacticalPlan.shouldBackNow, false, 'Full build must NOT spam shouldBackNow due to high gold');
+  assert.equal(snapFull.tacticalPlan.backReasonShort, 'Full Build (6/6)');
+
+  // 2. AP Full Build -> Elixir de Brujería (2139)
+  const apFull: LiveGameData = {
+    ...bruiserFull,
+    allPlayers: bruiserFull.allPlayers.map((p) =>
+      p.championName === 'Warwick'
+        ? {
+            ...p,
+            championName: 'Ahri',
+            items: [
+              mkFull(6655, 'Compañero de Luden', 0, 2900),
+              mkFull(3020, 'Botas de Hechicero', 1, 1100),
+              mkFull(3157, 'Reloj de Arena de Zhonya', 2, 3250),
+              mkFull(3135, 'Báculo del Vacío', 3, 3000),
+              mkFull(3165, 'Morellonomicón', 4, 2950),
+              mkFull(4633, 'Agrietador', 5, 3100),
+            ],
+          }
+        : p,
+    ),
+  };
+  const snapAp = buildGameMathSnapshot(apFull, patchService);
+  assert.equal(snapAp.candidateItems[0].itemId, 2139, 'AP full build should get Elixir de Brujería (2139)');
+});
+
+test('buildChampionRuneAndItemSetup emits iTero-style 4-block shop set with alternates, optionals, and crit anti-heal swap', () => {
+  const testPatch = new PatchSyncService();
+  const origIsValid = testPatch.isValidItemId.bind(testPatch);
+  const origGetItem = testPatch.getItemById.bind(testPatch);
+  const extra: Record<number, { name: string; gold: number; isAntiHeal?: boolean; isArmorPen?: boolean }> = {
+    6695: { name: 'Colmillo de Serpiente', gold: 2500 },
+    3033: { name: 'Recordatorio Mortal', gold: 3300, isAntiHeal: true, isArmorPen: true },
+  };
+  testPatch.isValidItemId = (id) => Boolean(extra[id]) || origIsValid(id);
+  testPatch.getItemById = (id) =>
+    extra[id]
+      ? {
+          id,
+          name: extra[id].name,
+          plaintext: extra[id].name,
+          description: extra[id].name,
+          goldTotal: extra[id].gold,
+          goldBase: extra[id].gold,
+          purchasable: true,
+          tags: ['Damage'],
+          stats: { FlatPhysicalDamageMod: 45 },
+          from: [],
+          into: [],
+          isBoots: false,
+          isAntiHeal: Boolean(extra[id].isAntiHeal),
+          isArmor: false,
+          isMagicResist: false,
+          isArmorPen: Boolean(extra[id].isArmorPen),
+          isMagicPen: false,
+          isSupportItem: false,
+          iconUrl: '',
+        }
+      : origGetItem(id);
+
+  const setup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Jinx',
+      role: 'BOTTOM',
+      enemyHasHighHeal: true,
+      enemyHeavyCc: false,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+      enemyHasShields: false,
+      opggBuild: {
+        championName: 'Jinx',
+        role: 'BOTTOM',
+        source: 'opgg',
+        fetchedAt: new Date().toISOString(),
+        starterIds: [1055, 2003],
+        bootsId: 3006,
+        coreItemIds: [6676, 3031, 3036],
+        fourthItemIds: [3072, 6695, 3026],
+        fifthItemIds: [3026, 6673, 3156],
+        runePage: null,
+        skillOrder: ['Q', 'W', 'E'],
+        summonerSpellIds: [4, 21],
+        weakCounters: [],
+      },
+    },
+    testPatch,
+  );
+
+  assert.match(setup.itemSet.title, /^Rift Spotter: Jinx \(BOTTOM\)$/);
+  assert.equal(setup.itemSet.blocks.length, 4);
+  assert.match(setup.itemSet.blocks[0].type, /Starting Items/i);
+  assert.match(setup.itemSet.blocks[1].type, /Main Build/i);
+  assert.match(setup.itemSet.blocks[2].type, /Alternate Items/i);
+  assert.match(setup.itemSet.blocks[3].type, /Potions & Optionals/i);
+
+  const mainIds = setup.itemSet.blocks[1].items.map((i) => Number(i.id));
+  const altIds = setup.itemSet.blocks[2].items.map((i) => Number(i.id));
+  const optIds = setup.itemSet.blocks[3].items.map((i) => Number(i.id));
+
+  assert.ok(mainIds.includes(3033), 'Crit build vs high healing must swap LDR (3036) -> Mortal Reminder (3033)');
+  assert.equal(mainIds.includes(3036), false);
+  assert.equal(altIds.includes(6695), false, 'Serpent Fang (6695) must be excluded when enemyHasShields is false');
+  assert.ok(altIds.length >= 3, 'Expected multiple complete items in Alternate Items block');
+  for (const id of altIds) {
+    assert.equal(mainIds.includes(id), false, `Alternate item ${id} must not duplicate Main Build`);
+  }
+  assert.ok(optIds.includes(2140), 'Optionals block must include Elixirs');
+  assert.ok(setup.itemSet.blocks[0].items.some((i) => i.id === '2031' || i.id === '2055'), 'Starting Items must include Refillable / Control Ward');
+});
+
+function createSeason26TestPatch(): PatchSyncService {
+  const tp = new PatchSyncService();
+  const origGetItem = tp.getItemById.bind(tp);
+  const origIsValid = tp.isValidItemId.bind(tp);
+  const extra: Record<
+    number,
+    {
+      name: string;
+      gold: number;
+      purchasable?: boolean;
+      tags?: string[];
+      from?: string[];
+      isBoots?: boolean;
+      isMagicResist?: boolean;
+      isArmor?: boolean;
+      isArmorPen?: boolean;
+    }
+  > = {
+    1090: { name: 'Misión: Carril superior', gold: 0, purchasable: false, tags: ['Lane'] },
+    1091: { name: 'Misión: Carril central', gold: 0, purchasable: false, tags: ['Lane'] },
+    1092: { name: 'Misión: Carril inferior', gold: 0, purchasable: false, tags: ['Lane'] },
+    1206: { name: 'Recompensa de misión del carril central', gold: 0, purchasable: false, tags: ['Lane'] },
+    1207: { name: 'Recompensa de misión del carril inferior', gold: 0, purchasable: false, tags: ['Lane'] },
+    1208: { name: 'Recompensa de misión de soporte', gold: 0, purchasable: false, tags: ['Lane'] },
+    1220: { name: 'Teleportación Desatada', gold: 0, purchasable: false, tags: ['Lane'] },
+    2055: { name: 'Centinela de Control', gold: 75, purchasable: true, tags: ['Consumable', 'Vision'] },
+    3869: { name: 'Oposición Celestial', gold: 400, purchasable: true, tags: ['Health', 'Vision', 'GoldPer', 'Lane'] },
+    3094: { name: 'Cañón de Fuego Rápido', gold: 2650, purchasable: true, tags: ['AttackSpeed', 'CriticalStrike'] },
+    3046: { name: 'Bailarín Espectral', gold: 2650, purchasable: true, tags: ['AttackSpeed', 'CriticalStrike'] },
+    6673: { name: 'Arcoescudo Inmortal', gold: 3000, purchasable: true, tags: ['Damage', 'CriticalStrike'] },
+    3171: { name: 'Botas de Lucidez Carmesí', gold: 900, purchasable: true, tags: ['Boots', 'CooldownReduction'], isBoots: true },
+    6676: { name: 'El Coleccionista', gold: 3000, purchasable: true, tags: ['Damage', 'CriticalStrike', 'ArmorPenetration'], isArmorPen: true },
+    3508: { name: 'Saqueador de Esencias', gold: 3050, purchasable: true, tags: ['Damage', 'CriticalStrike', 'AbilityHaste'] },
+    3036: { name: 'Recuerdos de Lord Dominik', gold: 3300, purchasable: true, tags: ['Damage', 'CriticalStrike', 'ArmorPenetration'], isArmorPen: true },
+    6699: { name: 'Cicloespada Voltaica', gold: 3000, purchasable: true, tags: ['Damage', 'ArmorPenetration'] },
+    3031: { name: 'Filo del Infinito', gold: 3500, purchasable: true, tags: ['Damage', 'CriticalStrike'], from: ['1038', '1037', '1018'] },
+    1038: { name: 'Espadón', gold: 1300, purchasable: true, tags: ['Damage'] },
+    1037: { name: 'Picacha', gold: 875, purchasable: true, tags: ['Damage'] },
+    1018: { name: 'Capa de Agilidad', gold: 600, purchasable: true, tags: ['CriticalStrike'] },
+    1033: { name: 'Manto Anulamagia', gold: 400, purchasable: true, tags: ['SpellBlock'], isMagicResist: true },
+    3155: { name: 'Sorbechizos', gold: 1300, purchasable: true, tags: ['Damage', 'SpellBlock'], isMagicResist: true },
+    2140: { name: 'Elixir de Furia', gold: 500, purchasable: true, tags: ['Consumable', 'Damage'] },
+  };
+  tp.isValidItemId = (id) => (extra[id] ? extra[id].purchasable !== false : origIsValid(id));
+  tp.getItemById = (id) => {
+    const e = extra[id];
+    if (!e) return origGetItem(id);
+    return {
+      id,
+      name: e.name,
+      plaintext: e.name,
+      description: e.name,
+      goldTotal: e.gold,
+      goldBase: e.gold,
+      purchasable: e.purchasable ?? true,
+      tags: e.tags ?? [],
+      stats: {},
+      from: e.from,
+      into: [],
+      isBoots: Boolean(e.isBoots),
+      isAntiHeal: false,
+      isArmor: Boolean(e.isArmor),
+      isMagicResist: Boolean(e.isMagicResist),
+      isArmorPen: Boolean(e.isArmorPen),
+      isMagicPen: false,
+      isSupportUtility: false,
+      iconUrl: '',
+    };
+  };
+  return tp;
+}
+
+const mkLiveItem = (id: number, name: string, slot: number, price = 0) => ({
+  canUse: false,
+  consumable: false,
+  count: 1,
+  displayName: name,
+  itemID: id,
+  price,
+  rawDescription: '',
+  rawDisplayName: '',
+  slot,
+});
+
+test('Season 2026 Full Build with Role Quest item (1206 in slot 7) + Tier-3 Boots (3171) returns ONLY Elixir de Furia', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const gpFull: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1800 },
+    activePlayer: { ...base.activePlayer, currentGold: 2200, level: 18, summonerName: 'GP', riotIdGameName: 'GP' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'GP',
+        riotIdGameName: 'GP',
+        championName: 'Gangplank',
+        position: 'MIDDLE',
+        level: 18,
+        scores: { kills: 8, deaths: 2, assists: 7, creepScore: 240, wardScore: 20 },
+        items: [
+          mkLiveItem(6676, 'El Coleccionista', 0, 3000),
+          mkLiveItem(3171, 'Botas de Lucidez Carmesí', 1, 900),
+          mkLiveItem(3508, 'Saqueador de Esencias', 2, 3050),
+          mkLiveItem(3036, 'Recuerdos de Lord Dominik', 3, 3300),
+          mkLiveItem(6699, 'Cicloespada Voltaica', 4, 3000),
+          mkLiveItem(3031, 'Filo del Infinito', 5, 3500),
+          mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+          mkLiveItem(1206, 'Recompensa de misión del carril central', 7, 0),
+        ],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Anivia',
+        riotIdGameName: 'Anivia',
+        championName: 'Anivia',
+        position: 'MIDDLE',
+        level: 18,
+        scores: { kills: 8, deaths: 5, assists: 5, creepScore: 210, wardScore: 15 },
+        items: [mkLiveItem(6655, 'Luden', 0, 2900)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Kayle',
+        riotIdGameName: 'Kayle',
+        championName: 'Kayle',
+        position: 'TOP',
+        level: 18,
+        scores: { kills: 4, deaths: 4, assists: 3, creepScore: 200, wardScore: 10 },
+        items: [mkLiveItem(3115, 'Nashor', 0, 3000)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Karthus',
+        riotIdGameName: 'Karthus',
+        championName: 'Karthus',
+        position: 'BOTTOM',
+        level: 17,
+        scores: { kills: 5, deaths: 6, assists: 8, creepScore: 190, wardScore: 10 },
+        items: [mkLiveItem(4633, 'Agrietador', 0, 3100)],
+      },
+    ],
+  };
+
+  assert.equal(isPlayerFullBuild(gpFull.allPlayers[0], s26Patch), true);
+  const snap = buildGameMathSnapshot(gpFull, s26Patch);
+  assert.equal(snap.candidateItems.length, 1);
+  assert.equal(snap.candidateItems[0].itemId, 2140, 'Full build GP should get ONLY Elixir de Furia (2140)');
+  assert.equal(snap.candidateItems.some((c) => c.itemId === 3155), false, 'Must NEVER suggest Sorbechizos (3155) at full build');
+  assert.equal(snap.tacticalPlan.shouldBackNow, false);
+});
+
+test('Season 2026 ADC Role Quest: Boots in slot 7 does not trigger full build until 6 legendaries in slots 0..5', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const fiveItems = {
+    ...base.allPlayers[0],
+    championName: 'Jinx',
+    position: 'BOTTOM',
+    items: [
+      mkLiveItem(6676, 'El Coleccionista', 0, 3000),
+      mkLiveItem(3508, 'Saqueador de Esencias', 1, 3050),
+      mkLiveItem(3036, 'Recuerdos de Lord Dominik', 2, 3300),
+      mkLiveItem(6699, 'Cicloespada Voltaica', 3, 3000),
+      mkLiveItem(3031, 'Filo del Infinito', 4, 3500),
+      mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+      mkLiveItem(3171, 'Botas de Lucidez Carmesí', 7, 900),
+    ],
+  };
+  assert.equal(isPlayerFullBuild(fiveItems, s26Patch), false, '5 legendaries + Boots in slot 7 still has 1 open slot');
+
+  const sixItems = {
+    ...fiveItems,
+    items: [
+      ...fiveItems.items,
+      mkLiveItem(3155, 'Sorbechizos', 5, 3100),
+    ],
+  };
+  // Use a real 2100g+ legendary in slot 5
+  sixItems.items[sixItems.items.length - 1] = mkLiveItem(3071, 'Cuchilla Oscura', 5, 3000);
+  assert.equal(isPlayerFullBuild(sixItems, s26Patch), true, '6 legendaries in slots 0..5 + Boots in slot 7 is Full Build');
+});
+
+test('Season 2026 Level-1 with Role Quest item (1091 in slot 7) still suggests Starter + Health Potion (2003)', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const lvl1: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 30 },
+    activePlayer: { ...base.activePlayer, currentGold: 500, level: 1, summonerName: 'GP', riotIdGameName: 'GP' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'GP',
+        riotIdGameName: 'GP',
+        championName: 'Gangplank',
+        position: 'MIDDLE',
+        level: 1,
+        items: [
+          mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+          mkLiveItem(1091, 'Misión: Carril central', 7, 0),
+        ],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  const threat = computeThreatAnalysis(lvl1, s26Patch);
+  const candidates = computeCandidateItems(lvl1, s26Patch, 'MIDDLE', threat);
+  assert.ok(candidates.some((c) => c.itemId === 2003), 'Should still recommend Health Potion (2003) at level 1 with quest item 1091');
+  assert.ok(candidates.some((c) => c.reasonTag.includes('Compra Inicial')), 'Should still recommend level-1 starter item');
+});
+
+test('Season 2026 Role Quest items resolve MIDDLE (1091/1206), BOTTOM (1092/1207), TOP (1090/1220) with empty positions', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const makeP = (name: string, questId: number) => ({
+    ...base.allPlayers[0],
+    summonerName: name,
+    riotIdGameName: name,
+    championName: name,
+    position: '',
+    summonerSpells: {
+      summonerSpellOne: { displayName: 'Flash', rawDescription: '', rawDisplayName: 'SummonerFlash' },
+      summonerSpellTwo: { displayName: 'Ignite', rawDescription: '', rawDisplayName: 'SummonerDot' },
+    },
+    items: [mkLiveItem(questId, 'Quest', 7, 0)],
+  });
+
+  const kayle = makeP('Kayle', 1091);
+  const karthus = makeP('Karthus', 1207);
+  const gp = makeP('Gangplank', 1220);
+
+  const resolved = resolveTeamRoles([kayle, karthus, gp], s26Patch);
+  assert.equal(resolved.get(kayle), 'MIDDLE');
+  assert.equal(resolved.get(karthus), 'BOTTOM');
+  assert.equal(resolved.get(gp), 'TOP');
+});
+
+test('Gangplank Mid with 486g building Infinity Edge (3031) vs heavy AP skips Null-Magic Mantle (1033) and ranks Cloak (1018) above IE', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const gpMid: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1100 },
+    activePlayer: { ...base.activePlayer, currentGold: 486, level: 11, summonerName: 'GP', riotIdGameName: 'GP' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'GP',
+        riotIdGameName: 'GP',
+        championName: 'Gangplank',
+        position: 'MIDDLE',
+        level: 11,
+        scores: { kills: 3, deaths: 1, assists: 2, creepScore: 140, wardScore: 10 },
+        items: [
+          mkLiveItem(6676, 'El Coleccionista', 0, 3000),
+          mkLiveItem(3171, 'Botas de Lucidez Carmesí', 1, 900),
+          mkLiveItem(3508, 'Saqueador de Esencias', 2, 3050),
+          mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+          mkLiveItem(1091, 'Misión: Carril central', 7, 0),
+        ],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Anivia',
+        riotIdGameName: 'Anivia',
+        championName: 'Anivia',
+        position: 'MIDDLE',
+        level: 13,
+        scores: { kills: 4, deaths: 0, assists: 2, creepScore: 150, wardScore: 12 },
+        items: [mkLiveItem(6655, 'Luden', 0, 2900)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Kayle',
+        riotIdGameName: 'Kayle',
+        championName: 'Kayle',
+        position: 'TOP',
+        level: 11,
+        scores: { kills: 1, deaths: 2, assists: 1, creepScore: 130, wardScore: 8 },
+        items: [mkLiveItem(3115, 'Nashor', 0, 3000)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Karthus',
+        riotIdGameName: 'Karthus',
+        championName: 'Karthus',
+        position: 'BOTTOM',
+        level: 10,
+        scores: { kills: 1, deaths: 2, assists: 2, creepScore: 120, wardScore: 6 },
+        items: [mkLiveItem(4633, 'Agrietador', 0, 3100)],
+      },
+    ],
+  };
+
+  const threat = computeThreatAnalysis(gpMid, s26Patch);
+  const route = [
+    { stepLabel: '1.º Core', itemId: 6676, name: 'El Coleccionista', goldTotal: 3000, iconUrl: '', owned: true, isCurrentTarget: false },
+    { stepLabel: 'Botas', itemId: 3171, name: 'Botas de Lucidez Carmesí', goldTotal: 900, iconUrl: '', owned: true, isCurrentTarget: false },
+    { stepLabel: '2.º Core', itemId: 3508, name: 'Saqueador de Esencias', goldTotal: 3050, iconUrl: '', owned: true, isCurrentTarget: false },
+    { stepLabel: '3.º Core', itemId: 3031, name: 'Filo del Infinito', goldTotal: 3500, iconUrl: '', owned: false, isCurrentTarget: true },
+    { stepLabel: '4.º Core', itemId: 3036, name: 'Recuerdos de Lord Dominik', goldTotal: 3300, iconUrl: '', owned: false, isCurrentTarget: false },
+  ];
+  const candidates = computeCandidateItems(gpMid, s26Patch, 'MIDDLE', threat, route);
+
+  assert.equal(candidates.some((c) => c.itemId === 1033), false, 'Should NOT derail winning crit carry with off-route Null-Magic Mantle (1033)');
+  const cloakIdx = candidates.findIndex((c) => c.itemId === 1018);
+  const ieIdx = candidates.findIndex((c) => c.itemId === 3031);
+  assert.ok(cloakIdx >= 0, 'Cloak of Agility (1018) must be suggested');
+  assert.ok(ieIdx >= 0, 'Infinity Edge (3031) should still be present as target');
+  assert.ok(cloakIdx < ieIdx, `Cloak (idx ${cloakIdx}) must outrank full IE (idx ${ieIdx})`);
+});
+
+test('Immobile Mid (Gangplank) combo card does not claim "guarda escape"', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const gpMid: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 900 },
+    activePlayer: { ...base.activePlayer, currentGold: 500, level: 10, summonerName: 'GP', riotIdGameName: 'GP' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'GP',
+        riotIdGameName: 'GP',
+        championName: 'Gangplank',
+        position: 'MIDDLE',
+        level: 10,
+        items: [mkLiveItem(6676, 'El Coleccionista', 0, 3000)],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(gpMid, s26Patch);
+  const combined = (snap.tacticalPlan.combos ?? []).map((c) => c.actionText).join(' | ');
+  assert.equal(/guarda escape/i.test(combined), false, `Immobile GP should not say "guarda escape", got: ${combined}`);
+});
+
+test('Support (UTILITY) Season 2026 6/6 route reserves slot 1 for Support item (3869) + Boots + 4 legendaries', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const supFull: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1900 },
+    activePlayer: { ...base.activePlayer, currentGold: 1800, level: 16, summonerName: 'Naut', riotIdGameName: 'Naut' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Naut',
+        riotIdGameName: 'Naut',
+        championName: 'Nautilus',
+        position: 'UTILITY',
+        level: 16,
+        scores: { kills: 1, deaths: 4, assists: 19, creepScore: 28, wardScore: 72 },
+        items: [
+          mkLiveItem(3869, 'Oposición Celestial', 0, 400),
+          mkLiveItem(3111, 'Botas de Mercurio', 1, 1250),
+          mkLiveItem(3190, 'Relicario de los Solari de Hierro', 2, 2200),
+          mkLiveItem(3109, 'Promesa del Caballero', 3, 2300),
+          mkLiveItem(3107, 'Redención', 4, 2300),
+          mkLiveItem(3050, 'Convergencia de Zeke', 5, 2200),
+          mkLiveItem(3364, 'Lente del Oráculo', 6, 0),
+          mkLiveItem(2055, 'Centinela de Control', 7, 75),
+          mkLiveItem(1208, 'Recompensa de misión de soporte', 8, 0),
+        ],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  assert.equal(isPlayerFullBuild(supFull.allPlayers[0], s26Patch), true);
+  const snap = buildGameMathSnapshot(supFull, s26Patch);
+  const routeNoStart = snap.buildRoute.filter((s) => s.stepLabel !== 'Inicio');
+
+  assert.equal(routeNoStart.length, 6, 'Support route must have exact 6 items (Soporte + Botas + 4 legendaries)');
+  assert.equal(routeNoStart[0].stepLabel, 'Soporte');
+  assert.equal(routeNoStart[0].itemId, 3869);
+  assert.equal(routeNoStart.every((s) => s.owned), true, 'All 6 Support build route items must be marked owned');
+
+  const eml = snap.earlyMidLateBuild;
+  assert.equal(eml.early.length, 2);
+  assert.equal(eml.mid.length, 2);
+  assert.equal(eml.late.length, 2);
+  assert.equal([...eml.early, ...eml.mid, ...eml.late].every((s) => s.owned), true);
+
+  assert.equal(snap.candidateItems.length, 1);
+  assert.ok(snap.candidateItems[0].itemId === 2138 || snap.candidateItems[0].itemId === 2139, 'Support full build must suggest Elixir');
+  assert.equal(snap.tacticalPlan.shouldBackNow, false);
+});
+
+test('ADC (BOTTOM) Season 2026 7th-slot route adds a 6th legendary until all 6 main slots are filled', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const jinxFive: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 2100 },
+    activePlayer: { ...base.activePlayer, currentGold: 1500, level: 18, summonerName: 'Jinx', riotIdGameName: 'Jinx' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Jinx',
+        riotIdGameName: 'Jinx',
+        championName: 'Jinx',
+        position: 'BOTTOM',
+        level: 18,
+        scores: { kills: 12, deaths: 3, assists: 8, creepScore: 290, wardScore: 22 },
+        items: [
+          mkLiveItem(6676, 'El Coleccionista', 0, 3000),
+          mkLiveItem(3508, 'Saqueador de Esencias', 1, 3050),
+          mkLiveItem(3036, 'Recuerdos de Lord Dominik', 2, 3300),
+          mkLiveItem(6699, 'Cicloespada Voltaica', 3, 3000),
+          mkLiveItem(3031, 'Filo del Infinito', 4, 3500),
+          mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+          mkLiveItem(3171, 'Botas de Lucidez Carmesí', 7, 900),
+          mkLiveItem(1207, 'Recompensa de misión del carril inferior', 8, 0),
+        ],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  assert.equal(isPlayerFullBuild(jinxFive.allPlayers[0], s26Patch), false, '5 legendaries + Boots in slot 7 must not be full build');
+  const snapFive = buildGameMathSnapshot(jinxFive, s26Patch);
+  const routeNoStart = snapFive.buildRoute.filter((s) => s.stepLabel !== 'Inicio');
+
+  assert.equal(routeNoStart.length, 7, 'ADC with unlocked 7th slot must show 7 items (6 legendaries + Boots)');
+  const sixthStep = routeNoStart[routeNoStart.length - 1];
+  assert.equal(sixthStep.stepLabel, '6.º Extra');
+  assert.equal(sixthStep.owned, false);
+  assert.equal(sixthStep.isCurrentTarget, true);
+
+  assert.equal(snapFive.earlyMidLateBuild.early.length, 2);
+  assert.equal(snapFive.earlyMidLateBuild.mid.length, 2);
+  assert.equal(snapFive.earlyMidLateBuild.late.length, 3, 'LATE column should show 3 items when 7th slot is unlocked');
+
+  assert.ok(snapFive.candidateItems.length > 0, 'Must suggest 6th legendary or its components');
+  assert.equal(snapFive.candidateItems.some((c) => c.itemId === 2140), false, 'Must NOT suggest Elixir before 6th legendary is owned');
+
+  const jinxSix: LiveGameData = {
+    ...jinxFive,
+    allPlayers: jinxFive.allPlayers.map((p) =>
+      p.summonerName === 'Jinx'
+        ? { ...p, items: [...p.items, mkLiveItem(3094, 'Cañón de Fuego Rápido', 5, 2650)] }
+        : p,
+    ),
+  };
+
+  assert.equal(isPlayerFullBuild(jinxSix.allPlayers[0], s26Patch), true, '6 legendaries + Boots in slot 7 must be full build');
+  const snapSix = buildGameMathSnapshot(jinxSix, s26Patch);
+  assert.equal(snapSix.candidateItems.length, 1);
+  assert.equal(snapSix.candidateItems[0].itemId, 2140, 'Full 7-slot ADC must get ONLY Elixir de Furia (2140)');
+});
+
+test('Maokai Support holding Mapamundi (3865) shows Solstice Sleigh (3876), recommends Boots not 400g evo, offers 3869 alt, and uses [Q] peel', () => {
+  const s26Patch = new PatchSyncService();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const maokaiEarly: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 180 },
+    activePlayer: { ...base.activePlayer, currentGold: 85, level: 2, summonerName: 'Mao', riotIdGameName: 'Mao' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Mao',
+        riotIdGameName: 'Mao',
+        championName: 'Maokai',
+        position: 'UTILITY',
+        level: 2,
+        scores: { kills: 0, deaths: 0, assists: 0, creepScore: 2, wardScore: 4 },
+        items: [mkLiveItem(3865, 'Mapamundi', 0, 400), mkLiveItem(3340, 'Centinela Invisible', 6, 0)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Lux',
+        riotIdGameName: 'Lux',
+        championName: 'Lux',
+        position: 'UTILITY',
+        level: 2,
+        scores: { kills: 0, deaths: 0, assists: 0, creepScore: 1, wardScore: 2 },
+        items: [mkLiveItem(3865, 'Mapamundi', 0, 400)],
+      },
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(maokaiEarly, s26Patch);
+  const earlyCard1 = snap.earlyMidLateBuild.early[0];
+  assert.equal(earlyCard1.itemId, 3876, 'Maokai Support holding Mapamundi must preview Solstice Sleigh (3876)');
+  assert.equal(earlyCard1.owned, false);
+  assert.equal(earlyCard1.isCurrentTarget, false, 'Charging quest must NOT steal ARMANDO from Boots');
+  assert.match(earlyCard1.statusNote ?? '', /Mapamundi/i);
+  assert.equal(earlyCard1.dynamicTag, '🎯 ELIGE AL 800G');
+
+  // Buy box must recommend Boots (1001 or upgraded boots), NEVER asking to spend 400g on 3876!
+  assert.equal(snap.candidateItems.some((c) => c.itemId === 3876), false, 'Must NOT ask to buy 3876 while charging 3865');
+  assert.ok(
+    snap.candidateItems.some((c) => c.itemId === 1001 || s26Patch.getItemById(c.itemId)?.isBoots),
+    'Buy box should point straight to Boots',
+  );
+
+  // Alternatives must offer Celestial Opposition (3869) replacing Solstice Sleigh
+  const altEvo = (snap.buildAlternatives ?? []).find((a) => a.itemId === 3869);
+  assert.ok(altEvo, 'Should offer Celestial Opposition (3869) as alternate evolution');
+  assert.equal(altEvo.goldTotal, 0);
+  assert.match(altEvo.replacesItemName ?? '', /Trineo/i);
+
+  // Support peel combo for Maokai must use Q (NOT E sapling!)
+  const peelCombo = (snap.tacticalPlan.combos ?? []).find((c) => /Guarda CC/i.test(c.actionText));
+  assert.ok(peelCombo);
+  assert.equal(peelCombo.actionSpellKey, 'Q', 'Maokai peel CC key must be Q, not E');
+});
+
+test('Maokai Support vs fed assassins (Zed 5/0, Khazix 4/1) pivots primary evolution to Celestial Opposition (3869)', () => {
+  const s26Patch = new PatchSyncService();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const maokaiVsAssassins: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 650 },
+    activePlayer: { ...base.activePlayer, currentGold: 300, level: 7, summonerName: 'Mao', riotIdGameName: 'Mao' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Mao',
+        riotIdGameName: 'Mao',
+        championName: 'Maokai',
+        position: 'UTILITY',
+        level: 7,
+        scores: { kills: 0, deaths: 2, assists: 3, creepScore: 10, wardScore: 18 },
+        items: [mkLiveItem(3866, 'Brújula Rúnica', 0, 400), mkLiveItem(3340, 'Centinela Invisible', 6, 0)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Zed',
+        riotIdGameName: 'Zed',
+        championName: 'Zed',
+        position: 'MIDDLE',
+        level: 9,
+        scores: { kills: 5, deaths: 0, assists: 2, creepScore: 100, wardScore: 6 },
+        items: [mkLiveItem(6692, 'Eclipse', 0, 2900)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Kha',
+        riotIdGameName: 'Kha',
+        championName: 'Khazix',
+        position: 'JUNGLE',
+        level: 8,
+        scores: { kills: 4, deaths: 1, assists: 2, creepScore: 80, wardScore: 10 },
+        items: [mkLiveItem(6692, 'Eclipse', 0, 2900)],
+      },
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(maokaiVsAssassins, s26Patch);
+  assert.equal(snap.earlyMidLateBuild.early[0].itemId, 3869, 'High burst threat must pivot Maokai to Celestial Opposition (3869)');
+  assert.match(snap.earlyMidLateBuild.early[0].statusNote ?? '', /Brújula/i);
+  assert.ok((snap.buildAlternatives ?? []).some((a) => a.itemId === 3876), 'Alternate evolution should pivot to Solstice Sleigh (3876)');
+});
+
+test('Maokai Support holding Bounty of Worlds (3867) highlights FREE (0g) evolution at #1 in buy box and EARLY', () => {
+  const s26Patch = new PatchSyncService();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const maokaiReady: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 900 },
+    activePlayer: { ...base.activePlayer, currentGold: 500, level: 9, summonerName: 'Mao', riotIdGameName: 'Mao' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Mao',
+        riotIdGameName: 'Mao',
+        championName: 'Maokai',
+        position: 'UTILITY',
+        level: 9,
+        scores: { kills: 0, deaths: 1, assists: 6, creepScore: 14, wardScore: 30 },
+        items: [mkLiveItem(3867, 'Recompensa Mundial', 0, 400), mkLiveItem(3364, 'Lente del Oráculo', 6, 0)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Lux',
+        riotIdGameName: 'Lux',
+        championName: 'Lux',
+        position: 'UTILITY',
+        level: 8,
+        scores: { kills: 1, deaths: 2, assists: 3, creepScore: 12, wardScore: 20 },
+        items: [mkLiveItem(3865, 'Mapamundi', 0, 400)],
+      },
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(maokaiReady, s26Patch);
+  assert.equal(snap.earlyMidLateBuild.early[0].itemId, 3876);
+  assert.equal(snap.earlyMidLateBuild.early[0].isCurrentTarget, true);
+  assert.equal(snap.earlyMidLateBuild.early[0].statusNote, '⚡ ¡ELIGE YA (GRATIS)!');
+  assert.equal(snap.candidateItems[0].itemId, 3876);
+  assert.equal(snap.candidateItems[0].remainingCost, 0);
+  assert.equal(snap.candidateItems[0].canAffordNow, true);
+});
+
+test('recommendSupportQuestEvolution covers Enchanter, Mage, AD Bloodsong, and Spellblade conflict guard', () => {
+  const s26Patch = new PatchSyncService();
+  assert.equal(recommendSupportQuestEvolution({ championName: 'Lulu' }, s26Patch).primaryId, 3870);
+  assert.equal(recommendSupportQuestEvolution({ championName: 'Brand' }, s26Patch).primaryId, 3871);
+  assert.equal(recommendSupportQuestEvolution({ championName: 'Pantheon' }, s26Patch).primaryId, 3877);
+  // Spellblade guard: owning Trinity Force (3078) must block Bloodsong (3877) and pick Celestial Opposition (3869)
+  const conflictEvo = recommendSupportQuestEvolution({ championName: 'Pantheon', existingItemIds: [3078] }, s26Patch);
+  assert.equal(conflictEvo.primaryId, 3869);
+  assert.equal(conflictEvo.alternateId, 3876);
+});
+
+test('Post-evolution Support hides evolution alternatives, and LoL Shop Item Set places 3876 in Main Build & 3869 in Alternate', () => {
+  const s26Patch = new PatchSyncService();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const maokaiEvolved: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1000 },
+    activePlayer: { ...base.activePlayer, currentGold: 600, level: 10, summonerName: 'Mao', riotIdGameName: 'Mao' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Mao',
+        riotIdGameName: 'Mao',
+        championName: 'Maokai',
+        position: 'UTILITY',
+        level: 10,
+        scores: { kills: 1, deaths: 1, assists: 8, creepScore: 18, wardScore: 38 },
+        items: [mkLiveItem(3876, 'Trineo del Solsticio', 0, 400), mkLiveItem(3364, 'Lente del Oráculo', 6, 0)],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(maokaiEvolved, s26Patch);
+  assert.equal(snap.earlyMidLateBuild.early[0].itemId, 3876);
+  assert.equal(snap.earlyMidLateBuild.early[0].owned, true);
+  assert.equal(snap.earlyMidLateBuild.early[0].dynamicTag, '✨ EVOLUCIONADO');
+  const evoSet = new Set([3869, 3870, 3871, 3876, 3877]);
+  assert.equal((snap.buildAlternatives ?? []).some((a) => evoSet.has(a.itemId)), false, 'Must NOT suggest another evolution after evolving');
+
+  const setup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Maokai',
+      role: 'UTILITY',
+      enemyHasHighHeal: false,
+      enemyHeavyCc: false,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+    },
+    s26Patch,
+  );
+  const mainIds = setup.itemSet.blocks[1].items.map((i) => Number(i.id));
+  const altIds = setup.itemSet.blocks[2].items.map((i) => Number(i.id));
+  assert.equal(mainIds[0], 3876, 'Main Build block for Maokai Support must start with Solstice Sleigh (3876)');
+  assert.equal(altIds[0], 3869, 'Alternate Items block for Maokai Support must start with Celestial Opposition (3869)');
 });

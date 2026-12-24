@@ -2,10 +2,16 @@ import { getMetaChampion, getMetaChampionsForRole, META_CHAMPIONS } from '../dat
 import type { OpggChampionBuild, OpggMetaService } from '../services/opggMetaService.js';
 import type { PatchSyncService } from '../services/patchSync.js';
 import type { PlayerStatsSyncService } from '../services/playerStatsSync.js';
-import { deduplicateExclusiveItemList, hasMutualExclusivityConflict } from './itemExclusivity.js';
+import {
+  areItemsInSameExclusiveFamily,
+  deduplicateExclusiveItemList,
+  hasMutualExclusivityConflict,
+  isSpellbladeItem,
+} from './itemExclusivity.js';
 import type {
   AdviceType,
   AllyGankWindow,
+  BuildAlternativeOption,
   BuildRouteStep,
   CandidateItem,
   CopilotAdviceOption,
@@ -24,6 +30,7 @@ import type {
   LanePowerDelta,
   LcuChampSelectState,
   LiveGameData,
+  LiveItem,
   LivePlayer,
   LiveTrackerContext,
   PlaystyleStance,
@@ -35,18 +42,66 @@ import type {
   ThreatAnalysis,
   TowerStateSummary,
 } from '../types/lol.js';
-import { buildChampionRuneAndItemSetup, getOrderedChampionBuildPlan } from './runeAndBuildBuilder.js';
+import {
+  buildChampionRuneAndItemSetup,
+  getOrderedChampionBuildPlan,
+  recommendSupportQuestEvolution,
+} from './runeAndBuildBuilder.js';
 import { buildSkillOrderPlan } from './skillOrderBuilder.js';
 
 const ROLES_ORDER: Role[] = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
 const JUNGLE_STARTER_IDS = new Set([1101, 1102, 1103]);
 const SUPPORT_STARTER_IDS = new Set([3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877]);
+const SUPPORT_FINAL_EVOLUTION_IDS = new Set([3869, 3870, 3871, 3876, 3877]);
+const BURST_ASSASSIN_CHAMPS = new Set([
+  'zed', 'talon', 'khazix', 'rengar', 'evelynn', 'fizz', 'leblanc', 'qiyana',
+  'katarina', 'akali', 'kayn', 'naafiri', 'ekko', 'nocturne', 'diana', 'shaco', 'pyke',
+]);
+const SUPPORT_PEEL_KEY_MAP: Record<string, SkillKey> = {
+  maokai: 'Q',
+  nautilus: 'Q',
+  morgana: 'Q',
+  lux: 'Q',
+  bard: 'Q',
+  bardo: 'Q',
+  zyra: 'E',
+  nami: 'Q',
+  alistar: 'Q',
+  rell: 'Q',
+  braum: 'Q',
+  blitzcrank: 'Q',
+  pyke: 'Q',
+  janna: 'Q',
+  karma: 'Q',
+  lulu: 'W',
+  renata: 'W',
+  renataglasc: 'W',
+  rakan: 'W',
+  milio: 'W',
+  tahmkench: 'W',
+};
 const SUPPORT_ONLY_IDS = new Set([
   3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877,
-  3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6617, 6620, 6621,
+  3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6617, 6620, 6621, 2524,
 ]);
 
+function isEnemyBurstHighForSupport(threatAnalysis: ThreatAnalysis, me: LivePlayer): boolean {
+  let burstCount = 0;
+  for (const enemy of threatAnalysis.enemies) {
+    const key = normKey(enemy.championName);
+    if (BURST_ASSASSIN_CHAMPS.has(key)) {
+      burstCount += 1;
+      if (enemy.kills >= 3) return true;
+    }
+  }
+  if (burstCount >= 2) return true;
+  const top = threatAnalysis.topEnemyThreats[0];
+  if (top && top.kills >= 4 && me.scores.deaths >= 2) return true;
+  return false;
+}
+
 const LIFESTEAL_OR_HEAL_ITEM_IDS = new Set([3153, 3074, 3072, 6610, 3065, 6617, 3107, 3115, 3152, 6630]);
+const CRIT_ITEM_IDS = new Set([3031, 6676, 3508, 3036, 3033, 3085, 3046, 3094, 6673, 6675, 3032]);
 const SERPENTS_FANG_ID = 6695;
 const SHIELD_ITEM_IDS = new Set([3053, 6692, 6673, 3190, 3040, 3156]);
 const HEAVY_SHIELD_CHAMPS = new Set([
@@ -84,16 +139,143 @@ export function normalizeRole(raw?: string): Role {
 }
 
 const SMITE_REGEX = /smite|aplastar|golpear/i;
+const TELEPORT_REGEX = /teleport|teleportaci/i;
+const EXHAUST_REGEX = /exhaust|extenuaci/i;
+const HEAL_BARRIER_REGEX = /heal|curaci|barrier|barrera|cleanse|purificar/i;
+const TRANSFORMED_FULL_ITEM_IDS = new Set([3040, 3042, 3121, 3869, 3870, 3871, 3876, 3877]);
+const CHAMPION_UPGRADE_ZERO_GOLD_IDS = new Set([3901, 3902, 3903]);
+const ROLE_QUEST_ROLE_BY_ITEM_ID: Record<number, Role> = {
+  1090: 'TOP',
+  1200: 'TOP',
+  1220: 'TOP',
+  1221: 'TOP',
+  1222: 'TOP',
+  1091: 'MIDDLE',
+  1201: 'MIDDLE',
+  1206: 'MIDDLE',
+  1092: 'BOTTOM',
+  1202: 'BOTTOM',
+  1207: 'BOTTOM',
+  1093: 'UTILITY',
+  1203: 'UTILITY',
+  1208: 'UTILITY',
+  1094: 'JUNGLE',
+  1204: 'JUNGLE',
+  1205: 'JUNGLE',
+  1209: 'JUNGLE',
+  1210: 'JUNGLE',
+  1211: 'JUNGLE',
+};
 
-function playerHasSmite(player: LivePlayer): boolean {
-  const sp = player.summonerSpells;
-  if (!sp) return false;
-  for (const s of [sp.summonerSpellOne, sp.summonerSpellTwo]) {
-    if (!s) continue;
-    const text = `${s.rawDisplayName ?? ''} ${s.displayName ?? ''} ${s.rawDescription ?? ''}`;
-    if (SMITE_REGEX.test(text)) return true;
+function isNonInventoryQuestOrTrinketItem(item: LiveItem, patchService: PatchSyncService): boolean {
+  if (item.slot === 6) return true;
+  if (ROLE_QUEST_ROLE_BY_ITEM_ID[item.itemID] !== undefined) return true;
+  if (CHAMPION_UPGRADE_ZERO_GOLD_IDS.has(item.itemID)) return true;
+
+  const patchItem = patchService.getItemById(item.itemID);
+  const goldTotal = patchItem?.goldTotal ?? 0;
+
+  if (
+    !TRANSFORMED_FULL_ITEM_IDS.has(item.itemID) &&
+    (item.price ?? 0) === 0 &&
+    goldTotal === 0 &&
+    Boolean(patchItem?.tags.includes('Lane'))
+  ) {
+    return true;
+  }
+
+  if (item.slot >= 7 && !TRANSFORMED_FULL_ITEM_IDS.has(item.itemID)) {
+    const isCompletedBoots = Boolean(patchItem?.isBoots && goldTotal >= 900);
+    if (!isCompletedBoots && goldTotal < 2100) return true;
+  }
+
+  return false;
+}
+
+function getMainInventoryItems(me: LivePlayer, patchService: PatchSyncService): LiveItem[] {
+  return me.items.filter((i) => i.slot >= 0 && i.slot <= 5 && !isNonInventoryQuestOrTrinketItem(i, patchService));
+}
+
+function getOwnedBuildItems(me: LivePlayer, patchService: PatchSyncService): LiveItem[] {
+  return me.items.filter((i) => !isNonInventoryQuestOrTrinketItem(i, patchService));
+}
+
+function hasAdcExtraBootsSlot(me: LivePlayer, myRole: Role, patchService: PatchSyncService): boolean {
+  if (myRole === 'UTILITY') return false;
+  const hasBootsInExtraSlot = me.items.some((i) => {
+    if (i.slot < 7) return false;
+    const patchItem = patchService.getItemById(i.itemID);
+    return Boolean(patchItem?.isBoots && patchItem.goldTotal >= 900);
+  });
+  if (hasBootsInExtraSlot) return true;
+  return myRole === 'BOTTOM' && me.items.some((i) => i.itemID === 1207);
+}
+
+function getPlayerRoleFromQuestItem(player: LivePlayer): Role | null {
+  for (const item of player.items) {
+    const role = ROLE_QUEST_ROLE_BY_ITEM_ID[item.itemID];
+    if (role) return role;
+  }
+  return null;
+}
+
+function isSubcomponentOfAny(
+  leafId: number,
+  targetIds: Iterable<number>,
+  patchService: PatchSyncService,
+  maxDepth = 2,
+): boolean {
+  const matchesTarget = (itemId: number, depth: number): boolean => {
+    const item = patchService.getItemById(itemId);
+    if (!item?.from?.length || depth <= 0) return false;
+    for (const subStr of item.from) {
+      const subId = Number.parseInt(subStr, 10);
+      if (!Number.isFinite(subId)) continue;
+      if (subId === leafId) return true;
+      if (matchesTarget(subId, depth - 1)) return true;
+    }
+    return false;
+  };
+  for (const tid of targetIds) {
+    if (tid === leafId || matchesTarget(tid, maxDepth)) return true;
   }
   return false;
+}
+
+function getPlayerSpellText(player: LivePlayer): string {
+  const sp = player.summonerSpells;
+  if (!sp) return '';
+  return [sp.summonerSpellOne, sp.summonerSpellTwo]
+    .filter(Boolean)
+    .map((s) => `${s?.rawDisplayName ?? ''} ${s?.displayName ?? ''} ${s?.rawDescription ?? ''}`)
+    .join(' ');
+}
+
+function hasSummonerSpellsInfo(player: LivePlayer): boolean {
+  const sp = player.summonerSpells;
+  if (!sp) return false;
+  return Boolean(
+    sp.summonerSpellOne?.displayName ||
+      sp.summonerSpellOne?.rawDisplayName ||
+      sp.summonerSpellTwo?.displayName ||
+      sp.summonerSpellTwo?.rawDisplayName,
+  );
+}
+
+function playerHasSmite(player: LivePlayer): boolean {
+  return SMITE_REGEX.test(getPlayerSpellText(player));
+}
+
+function playerHasTeleport(player: LivePlayer): boolean {
+  return TELEPORT_REGEX.test(getPlayerSpellText(player));
+}
+
+function playerHasExhaust(player: LivePlayer): boolean {
+  return EXHAUST_REGEX.test(getPlayerSpellText(player));
+}
+
+function playerHasHealOrBarrier(player: LivePlayer): boolean {
+  return HEAL_BARRIER_REGEX.test(getPlayerSpellText(player));
 }
 
 function extractCanonicalChampionName(rawChampionName?: string): string {
@@ -101,29 +283,143 @@ function extractCanonicalChampionName(rawChampionName?: string): string {
   return rawChampionName.replace(/^game_character_displayname_/i, '').trim();
 }
 
-export function inferLivePlayerRole(player: LivePlayer, patchService: PatchSyncService): Role {
-  // Highest priority: Smite always means Jungler (even at Level 1 before buying pet or with empty position)
-  if (playerHasSmite(player)) return 'JUNGLE';
+export function isPlayerFullBuild(me: LivePlayer, patchService: PatchSyncService): boolean {
+  const mainSlots = getMainInventoryItems(me, patchService);
+  if (mainSlots.length < 6) return false;
+  return mainSlots.every((i) => {
+    if (TRANSFORMED_FULL_ITEM_IDS.has(i.itemID)) return true;
+    const p = patchService.getItemById(i.itemID);
+    return Boolean(p && ((p.isBoots && p.goldTotal >= 900) || p.goldTotal >= 2100));
+  });
+}
+
+export function inferLivePlayerRole(
+  player: LivePlayer,
+  patchService: PatchSyncService,
+  opts?: { forbidJungle?: boolean; forbidRoles?: Set<Role> },
+): Role {
+  // Highest priority: Smite always means Jungler (unless explicitly forbidden by team override)
+  if (!opts?.forbidJungle && playerHasSmite(player)) return 'JUNGLE';
+
+  const cannotBeJungle = Boolean(
+    opts?.forbidJungle || (hasSummonerSpellsInfo(player) && !playerHasSmite(player)),
+  );
+  const isAllowed = (r: Role): boolean => {
+    if (r === 'UNKNOWN') return false;
+    if (r === 'JUNGLE' && cannotBeJungle) return false;
+    if (opts?.forbidRoles?.has(r)) return false;
+    return true;
+  };
+
+  const questRole = getPlayerRoleFromQuestItem(player);
+  if (questRole && isAllowed(questRole)) return questRole;
 
   const explicit = normalizeRole(player.position);
-  if (explicit !== 'UNKNOWN') return explicit;
+  if (isAllowed(explicit)) return explicit;
 
   for (const item of player.items) {
-    if (JUNGLE_STARTER_IDS.has(item.itemID)) return 'JUNGLE';
-    if (SUPPORT_STARTER_IDS.has(item.itemID)) return 'UTILITY';
+    if (JUNGLE_STARTER_IDS.has(item.itemID) && isAllowed('JUNGLE')) return 'JUNGLE';
+    if (SUPPORT_STARTER_IDS.has(item.itemID) && isAllowed('UTILITY')) return 'UTILITY';
   }
 
   const canonical = extractCanonicalChampionName(player.rawChampionName);
   const meta = getMetaChampion(player.championName) ?? (canonical ? getMetaChampion(canonical) : undefined);
-  if (meta && meta.roles.length > 0) return meta.roles[0];
-
   const tags = patchService.getChampionTags(player.championName);
-  if (tags.roles.length > 0) return tags.roles[0];
-  if (canonical) {
-    const canonicalTags = patchService.getChampionTags(canonical);
-    if (canonicalTags.roles.length > 0) return canonicalTags.roles[0];
+  const canonicalTags = canonical ? patchService.getChampionTags(canonical) : undefined;
+
+  const candidateRoles: Role[] = [];
+  for (const r of [...(meta?.roles ?? []), ...tags.roles, ...(canonicalTags?.roles ?? [])]) {
+    if (isAllowed(r) && !candidateRoles.includes(r)) candidateRoles.push(r);
   }
-  return 'TOP';
+
+  if (candidateRoles.length > 1) {
+    if (playerHasExhaust(player) && candidateRoles.includes('UTILITY')) return 'UTILITY';
+    if (playerHasHealOrBarrier(player) && candidateRoles.includes('BOTTOM')) return 'BOTTOM';
+    if (playerHasTeleport(player)) {
+      if (candidateRoles.includes('TOP')) return 'TOP';
+      if (candidateRoles.includes('MIDDLE')) return 'MIDDLE';
+    }
+  }
+
+  if (candidateRoles.length > 0) return candidateRoles[0];
+
+  const fallbackOrder: Role[] = cannotBeJungle
+    ? ['TOP', 'MIDDLE', 'BOTTOM', 'UTILITY']
+    : ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
+  for (const r of fallbackOrder) {
+    if (isAllowed(r)) return r;
+  }
+  return cannotBeJungle ? 'TOP' : 'TOP';
+}
+
+export function resolveTeamRoles(
+  teamPlayers: LivePlayer[],
+  patchService: PatchSyncService,
+  overrides?: Map<LivePlayer, Role>,
+): Map<LivePlayer, Role> {
+  const assigned = new Map<LivePlayer, Role>();
+  const taken = new Set<Role>();
+
+  const lock = (player: LivePlayer, role: Role) => {
+    assigned.set(player, role);
+    taken.add(role);
+  };
+
+  // Pass 1: Explicit caller overrides (e.g. manual user role override / inherited LCU role)
+  if (overrides) {
+    for (const p of teamPlayers) {
+      const ov = overrides.get(p);
+      if (ov && ov !== 'UNKNOWN' && !taken.has(ov)) {
+        lock(p, ov);
+      }
+    }
+  }
+
+  // Pass 2: True Jungler(s) — Smite or Jungle Starter Pet
+  for (const p of teamPlayers) {
+    if (assigned.has(p) || taken.has('JUNGLE')) continue;
+    const hasPet = p.items.some((i) => JUNGLE_STARTER_IDS.has(i.itemID));
+    if (playerHasSmite(p) || hasPet) {
+      lock(p, 'JUNGLE');
+    }
+  }
+
+  // Pass 3: True Support — Support Starter Quest Item (Atlas)
+  for (const p of teamPlayers) {
+    if (assigned.has(p) || taken.has('UTILITY')) continue;
+    const hasSupItem = p.items.some((i) => SUPPORT_STARTER_IDS.has(i.itemID));
+    if (hasSupItem) {
+      lock(p, 'UTILITY');
+    }
+  }
+
+  // Pass 3b: Season 2026 Role Quest Item (1090-1094, 1200-1222)
+  for (const p of teamPlayers) {
+    if (assigned.has(p)) continue;
+    const questRole = getPlayerRoleFromQuestItem(p);
+    if (!questRole || taken.has(questRole)) continue;
+    if (questRole === 'JUNGLE' && hasSummonerSpellsInfo(p) && !playerHasSmite(p)) continue;
+    lock(p, questRole);
+  }
+
+  // Pass 4: Riot explicit position (if not already taken, and never JUNGLE without Smite when spells exist)
+  for (const p of teamPlayers) {
+    if (assigned.has(p)) continue;
+    const explicit = normalizeRole(p.position);
+    if (explicit === 'UNKNOWN' || taken.has(explicit)) continue;
+    if (explicit === 'JUNGLE' && hasSummonerSpellsInfo(p) && !playerHasSmite(p)) continue;
+    lock(p, explicit);
+  }
+
+  // Pass 5: Resolve remaining flex/empty-position players without duplicating roles
+  for (const p of teamPlayers) {
+    if (assigned.has(p)) continue;
+    const forbidJungle = taken.has('JUNGLE') || (hasSummonerSpellsInfo(p) && !playerHasSmite(p));
+    const role = inferLivePlayerRole(p, patchService, { forbidJungle, forbidRoles: taken });
+    lock(p, role);
+  }
+
+  return assigned;
 }
 
 export function findActivePlayer(liveData: LiveGameData): LivePlayer {
@@ -164,6 +460,7 @@ export function computeThreatAnalysis(liveData: LiveGameData, patchService: Patc
   let shieldChampCount = 0;
   let shieldItemCount = 0;
   const shieldSources: string[] = [];
+  const offMetaAlerts: string[] = [];
   let armorBuilders = 0;
   let mrBuilders = 0;
 
@@ -182,20 +479,82 @@ export function computeThreatAnalysis(liveData: LiveGameData, patchService: Patc
     let enemyApItems = 0;
     let enemyArmorItems = 0;
     let enemyMrItems = 0;
+    let apBuildGold = 0;
+    let adBuildGold = 0;
+    let pureTankBuildGold = 0;
     let enemyHasHealItem = false;
     let enemyHasShieldItem = false;
 
     for (const item of enemy.items) {
       if (item.slot === 6) continue;
       const pItem = patchService.getItemById(item.itemID);
-      if (pItem?.tags.includes('SpellDamage') || (pItem?.stats.FlatMagicDamageMod ?? 0) > 0) enemyApItems++;
-      if (pItem?.tags.includes('Damage') || (pItem?.stats.FlatPhysicalDamageMod ?? 0) > 0) enemyAdItems++;
+      const isApStat = Boolean(pItem?.tags.includes('SpellDamage') || (pItem?.stats.FlatMagicDamageMod ?? 0) > 0);
+      const isAdStat = Boolean(
+        pItem?.tags.includes('Damage') ||
+          pItem?.tags.includes('CriticalStrike') ||
+          (pItem?.stats.FlatPhysicalDamageMod ?? 0) > 0,
+      );
+      if (isApStat) enemyApItems++;
+      if (isAdStat) enemyAdItems++;
       if (pItem?.isArmor) enemyArmorItems++;
       if (pItem?.isMagicResist) enemyMrItems++;
       if (LIFESTEAL_OR_HEAL_ITEM_IDS.has(item.itemID)) enemyHasHealItem = true;
       if (SHIELD_ITEM_IDS.has(item.itemID)) {
         enemyHasShieldItem = true;
         shieldItemCount++;
+      }
+
+      // Sum non-starter, non-boots, non-consumable gold to detect real-time build pivots (e.g. AP Malphite, Hybrid Volibear)
+      if (pItem && !pItem.isBoots && !pItem.tags.includes('Consumable') && pItem.goldTotal >= 700) {
+        const g = pItem.goldTotal * Math.max(1, item.count);
+        if (isApStat) apBuildGold += g;
+        if (isAdStat) adBuildGold += g;
+        if (!isApStat && !isAdStat && (pItem.isArmor || pItem.isMagicResist || pItem.tags.includes('Health'))) {
+          pureTankBuildGold += g;
+        }
+      }
+    }
+
+    // Dynamic real-time build profile override based on what the enemy is ACTUALLY buying
+    let effectiveProfile = tags.damageProfile;
+    let effectiveIsTank = tags.isTank;
+    let detectedBuildLabel: string | undefined;
+    let isOffMetaBuild = false;
+
+    if (apBuildGold >= 800 && (adBuildGold >= 800 || (tags.isTank && pureTankBuildGold >= 800 && apBuildGold >= 1200))) {
+      effectiveProfile = 'HYBRID';
+      detectedBuildLabel = 'Híbrido';
+      if (tags.damageProfile !== 'HYBRID') {
+        isOffMetaBuild = true;
+        offMetaAlerts.push(`🔄 ${enemy.championName} va Híbrido`);
+      }
+    } else if (apBuildGold >= 850 && apBuildGold > Math.max(adBuildGold, pureTankBuildGold) * 1.15 && enemyArmorItems === 0) {
+      effectiveProfile = 'AP';
+      effectiveIsTank = false;
+      detectedBuildLabel = 'AP';
+      if (tags.damageProfile !== 'AP') {
+        isOffMetaBuild = true;
+        offMetaAlerts.push(`🔄 ${enemy.championName} va AP (no Tanque/AD)`);
+      }
+    } else if (adBuildGold >= 950 && adBuildGold > Math.max(apBuildGold, pureTankBuildGold) * 1.15 && enemyArmorItems === 0) {
+      effectiveProfile = 'AD';
+      effectiveIsTank = false;
+      detectedBuildLabel = 'AD';
+      if (tags.damageProfile !== 'AD') {
+        isOffMetaBuild = true;
+        offMetaAlerts.push(`🔄 ${enemy.championName} va AD`);
+      }
+    } else if (
+      pureTankBuildGold >= 1800 &&
+      pureTankBuildGold > Math.max(adBuildGold, apBuildGold) * 1.3 &&
+      enemyArmorItems + enemyMrItems >= 2
+    ) {
+      effectiveProfile = 'TANK';
+      effectiveIsTank = true;
+      detectedBuildLabel = 'Tanque';
+      if (!tags.isTank) {
+        isOffMetaBuild = true;
+        offMetaAlerts.push(`🔄 ${enemy.championName} va Tanque`);
       }
     }
 
@@ -206,17 +565,20 @@ export function computeThreatAnalysis(liveData: LiveGameData, patchService: Patc
       shieldSources.push(`${enemy.championName} (ítems)`);
     }
 
-    if (tags.isTank || enemyArmorItems >= 2) armorBuilders++;
+    // Only count as armor builder if actually building armor (or base tank early before pivoting to AP/AD!)
+    if (enemyArmorItems >= 2 || (effectiveIsTank && (enemyArmorItems >= 1 || itemGoldSpent < 900))) {
+      armorBuilders++;
+    }
     if (enemyMrItems >= 2) mrBuilders++;
 
-    if (tags.damageProfile === 'AP') {
+    if (effectiveProfile === 'AP') {
       apWeight += threatWeight * (1 + enemyApItems * 0.12);
-    } else if (tags.damageProfile === 'AD') {
+    } else if (effectiveProfile === 'AD') {
       adWeight += threatWeight * (1 + enemyAdItems * 0.12);
-    } else if (tags.damageProfile === 'HYBRID') {
-      adWeight += threatWeight * 0.55;
-      apWeight += threatWeight * 0.55;
-    } else if (tags.damageProfile === 'TANK') {
+    } else if (effectiveProfile === 'HYBRID') {
+      adWeight += threatWeight * (0.55 + enemyAdItems * 0.08);
+      apWeight += threatWeight * (0.6 + enemyApItems * 0.1);
+    } else if (effectiveProfile === 'TANK') {
       adWeight += threatWeight * 0.45;
       apWeight += threatWeight * 0.45;
     } else {
@@ -240,10 +602,12 @@ export function computeThreatAnalysis(liveData: LiveGameData, patchService: Patc
       deaths,
       assists,
       itemGoldSpent,
-      damageProfile: tags.damageProfile,
+      damageProfile: effectiveProfile,
+      detectedBuildLabel,
+      isOffMetaBuild,
       threatWeight,
       highHealing: tags.highHealing || enemyHasHealItem,
-      isTank: tags.isTank,
+      isTank: effectiveIsTank,
       iconUrl: patchService.getChampionIconUrl(enemy.championName),
     };
   });
@@ -272,6 +636,7 @@ export function computeThreatAnalysis(liveData: LiveGameData, patchService: Patc
     needsArmorPen: armorBuilders >= 2,
     needsMagicPen: mrBuilders >= 2,
     healingThreatScore: Number(healingThreatScore.toFixed(2)),
+    offMetaAlerts,
     topEnemyThreats: sortedEnemies.slice(0, 2),
     enemies: sortedEnemies,
   };
@@ -354,26 +719,16 @@ export function computeLanePowerDeltas(
     };
   };
 
-  const otherAllies = hasExplicitMyRole ? allies.filter((p) => p !== me) : allies;
+  const allyOverrides = new Map<LivePlayer, Role>();
+  if (hasExplicitMyRole && myRoleOverride) {
+    allyOverrides.set(me, myRoleOverride);
+  }
+  const allyRoles = resolveTeamRoles(allies, patchService, allyOverrides);
+  const enemyRoles = resolveTeamRoles(enemies, patchService);
+
   for (const role of ROLES_ORDER) {
-    let ally: LivePlayer | undefined;
-    let enemy: LivePlayer | undefined;
-
-    if (hasExplicitMyRole && role === myRoleOverride) {
-      ally = me;
-      enemy =
-        enemies.find((p) => normalizeRole(p.position) === role) ??
-        enemies.find((p) => inferLivePlayerRole(p, patchService) === role) ??
-        enemies[0];
-    } else {
-      ally =
-        otherAllies.find((p) => normalizeRole(p.position) === role) ??
-        (hasExplicitMyRole
-          ? otherAllies.find((p) => normalizeRole(p.position) === 'UNKNOWN' && inferLivePlayerRole(p, patchService) === role)
-          : undefined);
-      enemy = enemies.find((p) => normalizeRole(p.position) === role);
-    }
-
+    const ally = allies.find((p) => allyRoles.get(p) === role);
+    const enemy = enemies.find((p) => enemyRoles.get(p) === role);
     if (!ally || !enemy) continue;
     deltas.push(buildDelta(role, ally, enemy));
   }
@@ -382,7 +737,9 @@ export function computeLanePowerDeltas(
     const pairCount = Math.min(allies.length, enemies.length);
     for (let i = 0; i < pairCount; i++) {
       const assignedRole =
-        hasExplicitMyRole && allies[i] === me ? myRoleOverride! : inferLivePlayerRole(allies[i], patchService);
+        hasExplicitMyRole && allies[i] === me
+          ? myRoleOverride!
+          : allyRoles.get(allies[i]) ?? inferLivePlayerRole(allies[i], patchService);
       deltas.push(buildDelta(assignedRole, allies[i], enemies[i]));
     }
   }
@@ -434,7 +791,8 @@ export function computeBuildRoute(
   opggBuild?: OpggChampionBuild | null,
 ): BuildRouteStep[] {
   const me = findActivePlayer(liveData);
-  const nonTrinketItems = me.items.filter((i) => i.slot !== 6);
+  const nonTrinketItems = getOwnedBuildItems(me, patchService);
+  const mainSlotItems = getMainInventoryItems(me, patchService);
   const ownedIds = new Set(nonTrinketItems.map((i) => i.itemID));
   const ownedCompletedIds = nonTrinketItems
     .map((i) => i.itemID)
@@ -456,6 +814,7 @@ export function computeBuildRoute(
       enemyHeavyCc: false,
       enemyHeavyAp: threatAnalysis.apThreatPct >= 52,
       enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
+      enemyHasShields: threatAnalysis.needsAntiShield,
       opggBuild,
       ownedItemIds: ownedCompletedIds,
     },
@@ -464,40 +823,105 @@ export function computeBuildRoute(
 
   const tags = patchService.getChampionTags(me.championName);
   const isSupport = myRole === 'UTILITY';
+  const ownedSupportQuestItem = isSupport
+    ? nonTrinketItems.find((i) => SUPPORT_STARTER_IDS.has(i.itemID))
+    : undefined;
+  const adcExtraBootSlot = hasAdcExtraBootsSlot(me, myRole, patchService);
+  const targetCoreCount = isSupport ? 4 : adcExtraBootSlot ? 6 : 5;
   const isAp = tags.damageProfile === 'AP';
   const isTank = tags.isTank;
+  const isCritBuild =
+    myRole === 'BOTTOM' ||
+    Array.from(ownedIds).some((id) => CRIT_ITEM_IDS.has(id)) ||
+    plan.coreRouteIds.slice(0, 3).some((id) => CRIT_ITEM_IDS.has(id));
 
-  // Preserve any completed items the player already bought (so route adapts to what they ACTUALLY built!)
+  // Steer route from mid-tier components the player ALREADY bought (e.g. Executioner's 3123, Sheen 3057, Hexdrinker 3155)
+  const steeredFromComponents: number[] = [];
+  const dynamicTagById = new Map<number, string>();
+  if (ownedIds.has(3123)) {
+    const targetAntiHeal =
+      isCritBuild && !hasMutualExclusivityConflict(3033, ownedCompletedIds, patchService) ? 3033 : 6609;
+    steeredFromComponents.push(targetAntiHeal);
+    dynamicTagById.set(targetAntiHeal, targetAntiHeal === 3033 ? '🩸 ANTI-CURA + PEN' : '🩸 ANTI-CURA');
+  }
+  if (ownedIds.has(3035) && !ownedIds.has(3123)) {
+    const lwUpgrade = threatAnalysis.needsAntiHeal && isCritBuild ? 3033 : 3036;
+    steeredFromComponents.push(lwUpgrade);
+    if (lwUpgrade === 3033) dynamicTagById.set(3033, '🩸 ANTI-CURA + PEN');
+  }
+  if (ownedIds.has(3155) && !hasMutualExclusivityConflict(3156, ownedCompletedIds, patchService)) {
+    steeredFromComponents.push(3156);
+    dynamicTagById.set(3156, '🛡️ ANTI-AP');
+  }
+  if (ownedIds.has(3916)) {
+    steeredFromComponents.push(3165);
+    dynamicTagById.set(3165, '🩸 ANTI-CURA');
+  }
+  if (ownedIds.has(3076)) {
+    steeredFromComponents.push(3075);
+    dynamicTagById.set(3075, '🩸 ANTI-CURA');
+  }
+  if (
+    ownedIds.has(3057) &&
+    !ownedCompletedIds.some((id) => isSpellbladeItem(id, patchService)) &&
+    !plan.coreRouteIds.some((id) => isSpellbladeItem(id, patchService))
+  ) {
+    steeredFromComponents.push(isAp ? 3100 : isTank ? 6662 : isCritBuild ? 3508 : 3078);
+  }
+
+  // Preserve completed items & component-steered upgrades, strictly respecting all owned items for exclusivity!
   const plannedCorePool = deduplicateExclusiveItemList(
-    [...ownedCompletedIds, ...plan.coreRouteIds, ...plan.situationalIds],
-    [],
+    [...ownedCompletedIds, ...steeredFromComponents, ...plan.coreRouteIds, ...plan.situationalIds],
+    ownedIds,
     patchService,
   ).filter(
     (id) =>
+      !SUPPORT_STARTER_IDS.has(id) &&
       (isSupport || !SUPPORT_ONLY_IDS.has(id)) &&
       patchService.isValidItemId(id) &&
       // Filter out niche Anti-Shield (Serpent's Fang) unless enemy actually has meaningful shields or player already owns it
       (id !== SERPENTS_FANG_ID || Boolean(threatAnalysis.needsAntiShield) || ownedIds.has(SERPENTS_FANG_ID)),
   );
 
-  const dynamicTagById = new Map<number, string>();
   if (threatAnalysis.needsAntiShield && plannedCorePool.includes(SERPENTS_FANG_ID)) {
     dynamicTagById.set(SERPENTS_FANG_ID, '🛡️ ANTI-ESCUDOS');
   }
-  const injectReactiveItem = (itemId: number, tagLabel: string, preferSlot: number) => {
+  const injectReactiveItem = (
+    itemId: number,
+    tagLabel: string,
+    preferSlot: number,
+    opts?: { allowFamilySwap?: boolean },
+  ) => {
     if (!patchService.isValidItemId(itemId)) return;
     if (!isSupport && SUPPORT_ONLY_IDS.has(itemId)) return;
     if (plannedCorePool.includes(itemId)) {
       dynamicTagById.set(itemId, tagLabel);
       return;
     }
+    // never conflict with items the player ALREADY owns in inventory
+    if (hasMutualExclusivityConflict(itemId, ownedIds, patchService, { allowMultipleTearInPlan: true })) return;
+
+    // Check if an UNOWNED planned item belongs to the same exclusive family (e.g. swapping Lord Dominik 3036 -> Mortal Reminder 3033!)
+    const familyConflictIdx = plannedCorePool.findIndex(
+      (exId) => !ownedIds.has(exId) && areItemsInSameExclusiveFamily(itemId, exId, patchService),
+    );
+    if (familyConflictIdx !== -1) {
+      if (opts?.allowFamilySwap) {
+        plannedCorePool[familyConflictIdx] = itemId;
+        dynamicTagById.set(itemId, tagLabel);
+      }
+      return;
+    }
+
     const existingWithoutSlot = plannedCorePool.filter((_, idx) => idx !== preferSlot);
-    if (hasMutualExclusivityConflict(itemId, existingWithoutSlot, patchService)) return;
+    if (hasMutualExclusivityConflict(itemId, existingWithoutSlot, patchService, { allowMultipleTearInPlan: true })) {
+      return;
+    }
     // Never overwrite an item the player already owns!
     const targetIdx = plannedCorePool.findIndex((id, idx) => idx >= preferSlot && !ownedIds.has(id));
     if (targetIdx !== -1) {
       plannedCorePool[targetIdx] = itemId;
-    } else if (plannedCorePool.length < 5) {
+    } else if (plannedCorePool.length < targetCoreCount) {
       plannedCorePool.push(itemId);
     }
     dynamicTagById.set(itemId, tagLabel);
@@ -505,11 +929,25 @@ export function computeBuildRoute(
 
   // Truly dynamic threat-reactive adaptation on unowned slots
   if (threatAnalysis.needsAntiHeal && !plannedCorePool.some((id) => patchService.getItemById(id)?.isAntiHeal)) {
-    const antiHealId = isSupport || isTank ? 3075 : isAp ? 3165 : myRole === 'BOTTOM' ? 3033 : 6609;
-    injectReactiveItem(antiHealId, '🩸 ANTI-CURA', 2);
+    let antiHealId: number;
+    let tag = '🩸 ANTI-CURA';
+    let allowFamilySwap = false;
+    if (isSupport || isTank) {
+      antiHealId = 3075;
+    } else if (isAp) {
+      antiHealId = 3165;
+    } else if (isCritBuild && !hasMutualExclusivityConflict(3033, ownedIds, patchService)) {
+      // Crit users (including Gangplank TOP, Yasuo/Yone MID, ADCs): swap Lord Dominik -> Mortal Reminder in-place!
+      antiHealId = 3033;
+      tag = '🩸 ANTI-CURA + PEN';
+      allowFamilySwap = true;
+    } else {
+      antiHealId = 6609;
+    }
+    injectReactiveItem(antiHealId, tag, 2, { allowFamilySwap });
   }
   if (!isSupport && threatAnalysis.apThreatPct >= 56 && !plannedCorePool.some((id) => patchService.getItemById(id)?.isMagicResist)) {
-    const mrId = isTank ? 4401 : isAp ? 3102 : 3156;
+    const mrId = isTank ? 4401 : isAp ? 3102 : hasMutualExclusivityConflict(3156, ownedIds, patchService) ? 3139 : 3156;
     injectReactiveItem(mrId, '🛡️ ANTI-AP', 2);
   }
   if (!isSupport && threatAnalysis.adThreatPct >= 62 && !plannedCorePool.some((id) => patchService.getItemById(id)?.isArmor)) {
@@ -517,59 +955,173 @@ export function computeBuildRoute(
     injectReactiveItem(armorId, '🛡️ ANTI-AD', 2);
   }
   if (!isSupport && threatAnalysis.needsArmorPen && !isAp && !plannedCorePool.some((id) => patchService.getItemById(id)?.isArmorPen)) {
-    const penId = myRole === 'BOTTOM' ? 3036 : 3071;
+    const penId = isCritBuild ? 3036 : 3071;
     injectReactiveItem(penId, '🗡️ ANTI-TANQUE', 3);
   }
   if (!isSupport && threatAnalysis.needsMagicPen && isAp && !plannedCorePool.some((id) => patchService.getItemById(id)?.isMagicPen)) {
     injectReactiveItem(3135, '🔮 PEN. MÁGICA', 3);
   }
 
-  const finalCore = deduplicateExclusiveItemList(plannedCorePool, [], patchService).slice(0, 5);
+  let dedupedCore = deduplicateExclusiveItemList(plannedCorePool, [], patchService);
+  if (adcExtraBootSlot && dedupedCore.length < 6) {
+    const adcExtraCandidates = [3031, 6676, 3036, 3094, 3072, 3026, 6673, 3046];
+    for (const extraId of adcExtraCandidates) {
+      if (dedupedCore.length >= 6) break;
+      if (dedupedCore.includes(extraId)) continue;
+      if (!patchService.isValidItemId(extraId)) continue;
+      if (hasMutualExclusivityConflict(extraId, dedupedCore, patchService, { allowMultipleTearInPlan: true })) continue;
+      dedupedCore.push(extraId);
+    }
+  }
+  const finalCore = dedupedCore.slice(0, targetCoreCount);
 
-  const rawSteps: Array<{ label: string; itemId: number; customOwned?: boolean; dynamicTag?: string }> = [];
+  const rawSteps: Array<{
+    label: string;
+    itemId: number;
+    customOwned?: boolean;
+    dynamicTag?: string;
+    statusNote?: string;
+    isQuestEvolution?: boolean;
+    skipAsCurrentTarget?: boolean;
+    forceCurrentTarget?: boolean;
+  }> = [];
   if (plan.starterIds[0]) {
     rawSteps.push({
       label: 'Inicio',
       itemId: plan.starterIds[0],
-      customOwned: ownedIds.has(plan.starterIds[0]) || nonTrinketItems.length > 0 || liveData.gameData.gameTime > 150,
+      customOwned:
+        ownedIds.has(plan.starterIds[0]) ||
+        Boolean(ownedSupportQuestItem) ||
+        mainSlotItems.length > 0 ||
+        liveData.gameData.gameTime > 150,
     });
-  }
-  if (finalCore[0]) {
-    rawSteps.push({ label: '1.º Core', itemId: finalCore[0], dynamicTag: dynamicTagById.get(finalCore[0]) });
   }
   const effectiveBootsId = ownedBootsItem?.itemID ?? plan.bootsId;
-  if (effectiveBootsId) {
-    rawSteps.push({
-      label: 'Botas',
-      itemId: effectiveBootsId,
-      customOwned: hasUpgradedBoots,
-      dynamicTag:
-        !hasUpgradedBoots && effectiveBootsId === 3111 && threatAnalysis.apThreatPct >= 54
-          ? '🛡️ ANTI-AP'
-          : !hasUpgradedBoots && effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 62
-            ? '🛡️ ANTI-AD'
-            : undefined,
-    });
-  }
-  if (finalCore[1]) {
-    rawSteps.push({ label: '2.º Core', itemId: finalCore[1], dynamicTag: dynamicTagById.get(finalCore[1]) });
-  }
-  if (finalCore[2]) {
-    rawSteps.push({ label: '3.º Core', itemId: finalCore[2], dynamicTag: dynamicTagById.get(finalCore[2]) });
-  }
-  if (finalCore[3]) {
-    rawSteps.push({
-      label: dynamicTagById.get(finalCore[3]) ? '4.º Situac.' : '4.º Core',
-      itemId: finalCore[3],
-      dynamicTag: dynamicTagById.get(finalCore[3]),
-    });
-  }
-  if (finalCore[4]) {
-    rawSteps.push({
-      label: dynamicTagById.get(finalCore[4]) ? '5.º Situac.' : '5.º Late',
-      itemId: finalCore[4],
-      dynamicTag: dynamicTagById.get(finalCore[4]),
-    });
+  const bootsDynamicTag =
+    !hasUpgradedBoots && effectiveBootsId === 3111 && threatAnalysis.apThreatPct >= 54
+      ? '🛡️ ANTI-AP'
+      : !hasUpgradedBoots && effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 62
+        ? '🛡️ ANTI-AD'
+        : undefined;
+
+  if (isSupport) {
+    const isBehindOrDying = me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills;
+    const evo = recommendSupportQuestEvolution(
+      {
+        championName: me.championName,
+        enemyBurstThreat: isEnemyBurstHighForSupport(threatAnalysis, me),
+        isBehindOrDying,
+        existingItemIds: [...ownedIds, ...finalCore],
+      },
+      patchService,
+    );
+
+    if (ownedSupportQuestItem && SUPPORT_FINAL_EVOLUTION_IDS.has(ownedSupportQuestItem.itemID)) {
+      // State D: Already evolved (3869..3877)
+      rawSteps.push({
+        label: 'Soporte',
+        itemId: ownedSupportQuestItem.itemID,
+        customOwned: true,
+        isQuestEvolution: true,
+        dynamicTag: '✨ EVOLUCIONADO',
+      });
+    } else if (ownedSupportQuestItem?.itemID === 3867) {
+      // State C: Bounty of Worlds ready to evolve RIGHT NOW for free!
+      rawSteps.push({
+        label: 'Soporte',
+        itemId: evo.primaryId,
+        customOwned: false,
+        isQuestEvolution: true,
+        forceCurrentTarget: true,
+        statusNote: '⚡ ¡ELIGE YA (GRATIS)!',
+        dynamicTag: '🎯 EVOLUCIÓN LISTA',
+      });
+    } else if (ownedSupportQuestItem?.itemID === 3865 || ownedSupportQuestItem?.itemID === 3866) {
+      // State B: Charging quest — show target evolution without stealing ARMANDO or shop gold!
+      rawSteps.push({
+        label: 'Soporte',
+        itemId: evo.primaryId,
+        customOwned: false,
+        isQuestEvolution: true,
+        skipAsCurrentTarget: true,
+        statusNote: ownedSupportQuestItem.itemID === 3866 ? '⏳ Evoluciona de Brújula' : '⏳ Evoluciona de Mapamundi',
+        dynamicTag: '🎯 ELIGE AL 800G',
+      });
+    } else {
+      // State A: Level 1, no Support Quest item yet
+      rawSteps.push({
+        label: 'Soporte',
+        itemId: evo.primaryId,
+        customOwned: false,
+        isQuestEvolution: true,
+        skipAsCurrentTarget: true,
+        statusNote: 'Evolución de Mapamundi',
+        dynamicTag: '🎯 META EVOLUCIÓN',
+      });
+    }
+    if (effectiveBootsId) {
+      rawSteps.push({
+        label: 'Botas',
+        itemId: effectiveBootsId,
+        customOwned: hasUpgradedBoots,
+        dynamicTag: bootsDynamicTag,
+      });
+    }
+    if (finalCore[0]) {
+      rawSteps.push({ label: '1.º Core', itemId: finalCore[0], dynamicTag: dynamicTagById.get(finalCore[0]) });
+    }
+    if (finalCore[1]) {
+      rawSteps.push({ label: '2.º Core', itemId: finalCore[1], dynamicTag: dynamicTagById.get(finalCore[1]) });
+    }
+    if (finalCore[2]) {
+      rawSteps.push({ label: '3.º Core', itemId: finalCore[2], dynamicTag: dynamicTagById.get(finalCore[2]) });
+    }
+    if (finalCore[3]) {
+      rawSteps.push({
+        label: dynamicTagById.get(finalCore[3]) ? '4.º Situac.' : '4.º Late',
+        itemId: finalCore[3],
+        dynamicTag: dynamicTagById.get(finalCore[3]),
+      });
+    }
+  } else {
+    if (finalCore[0]) {
+      rawSteps.push({ label: '1.º Core', itemId: finalCore[0], dynamicTag: dynamicTagById.get(finalCore[0]) });
+    }
+    if (effectiveBootsId) {
+      rawSteps.push({
+        label: 'Botas',
+        itemId: effectiveBootsId,
+        customOwned: hasUpgradedBoots,
+        dynamicTag: bootsDynamicTag,
+      });
+    }
+    if (finalCore[1]) {
+      rawSteps.push({ label: '2.º Core', itemId: finalCore[1], dynamicTag: dynamicTagById.get(finalCore[1]) });
+    }
+    if (finalCore[2]) {
+      rawSteps.push({ label: '3.º Core', itemId: finalCore[2], dynamicTag: dynamicTagById.get(finalCore[2]) });
+    }
+    if (finalCore[3]) {
+      rawSteps.push({
+        label: dynamicTagById.get(finalCore[3]) ? '4.º Situac.' : '4.º Core',
+        itemId: finalCore[3],
+        dynamicTag: dynamicTagById.get(finalCore[3]),
+      });
+    }
+    if (finalCore[4]) {
+      rawSteps.push({
+        label: dynamicTagById.get(finalCore[4]) ? '5.º Situac.' : '5.º Late',
+        itemId: finalCore[4],
+        dynamicTag: dynamicTagById.get(finalCore[4]),
+      });
+    }
+    if (adcExtraBootSlot && finalCore[5]) {
+      rawSteps.push({
+        label: '6.º Extra',
+        itemId: finalCore[5],
+        dynamicTag: dynamicTagById.get(finalCore[5]) ?? '⚡ 7.º SLOT',
+      });
+    }
   }
 
   let markedTarget = false;
@@ -579,8 +1131,10 @@ export function computeBuildRoute(
     const item = patchService.getItemById(st.itemId);
     if (!item) continue;
     const owned = st.customOwned ?? ownedIds.has(item.id);
-    const isCurrentTarget = !owned && !markedTarget;
-    if (isCurrentTarget) markedTarget = true;
+    const isCurrentTarget = Boolean(
+      st.forceCurrentTarget || (!owned && !st.skipAsCurrentTarget && !markedTarget),
+    );
+    if (isCurrentTarget && !st.forceCurrentTarget) markedTarget = true;
 
     steps.push({
       stepLabel: st.label,
@@ -591,6 +1145,8 @@ export function computeBuildRoute(
       owned,
       isCurrentTarget,
       ...(st.dynamicTag ? { dynamicTag: st.dynamicTag } : {}),
+      ...(st.statusNote ? { statusNote: st.statusNote } : {}),
+      ...(st.isQuestEvolution ? { isQuestEvolution: true } : {}),
     });
   }
 
@@ -608,7 +1164,8 @@ export function computeCandidateItems(
   const me = findActivePlayer(liveData);
   const myTags = patchService.getChampionTags(me.championName);
   const currentGold = Math.floor(liveData.activePlayer.currentGold);
-  const nonTrinket = me.items.filter((i) => i.slot !== 6);
+  const mainSlots = getMainInventoryItems(me, patchService);
+  const nonTrinket = getOwnedBuildItems(me, patchService);
   const ownedIds = new Set(nonTrinket.map((i) => i.itemID));
   const ownedCounts = new Map<number, number>();
   for (const i of nonTrinket) {
@@ -618,8 +1175,38 @@ export function computeCandidateItems(
   const isSupport = myRole === 'UTILITY';
   const isApUser = myTags.damageProfile === 'AP';
   const isTankUser = myTags.isTank;
+  const isCritUser =
+    myRole === 'BOTTOM' || nonTrinket.some((i) => CRIT_ITEM_IDS.has(i.itemID));
   const hasAnyBoots = nonTrinket.some((i) => i.itemID === 1001 || patchService.getItemById(i.itemID)?.isBoots);
   const hasAntiHeal = nonTrinket.some((i) => patchService.getItemById(i.itemID)?.isAntiHeal);
+
+  // Full Build mode (6 completed slots excluding trinket): suggest ONLY the matching 500g Elixir!
+  if (isPlayerFullBuild(me, patchService)) {
+    const hasHealthItems = nonTrinket.filter((i) => {
+      const p = patchService.getItemById(i.itemID);
+      return Boolean(p && (p.stats.FlatHPPoolMod ?? 0) >= 200);
+    }).length >= 2;
+    const elixirId = isApUser
+      ? 2139 // Elixir de Brujería
+      : isTankUser || isSupport || (!isCritUser && hasHealthItems)
+        ? 2138 // Elixir de Hierro
+        : 2140; // Elixir de Furia
+    const elixir = patchService.getItemById(elixirId);
+    if (!elixir) return [];
+    return [
+      {
+        itemId: elixir.id,
+        name: elixir.name,
+        goldTotal: elixir.goldTotal,
+        remainingCost: elixir.goldTotal,
+        canAffordNow: currentGold >= elixir.goldTotal,
+        isComponent: false,
+        reasonTag: 'Full Build · Elixir (500g)',
+        plaintext: elixir.plaintext || elixir.name,
+        iconUrl: elixir.iconUrl,
+      },
+    ];
+  }
 
   const route = precomputedRoute ?? computeBuildRoute(liveData, patchService, myRole, threatAnalysis);
   const results: Array<CandidateItem & { priorityScore: number }> = [];
@@ -662,7 +1249,7 @@ export function computeCandidateItems(
   };
 
   // 1. Level-1 Fountain Start (500g empty inventory): suggest exact Starter + Health Potion!
-  if (nonTrinket.length === 0 && liveData.gameData.gameTime < 150) {
+  if (mainSlots.length === 0 && liveData.gameData.gameTime < 150) {
     const plan = getOrderedChampionBuildPlan(
       {
         championName: me.championName,
@@ -671,6 +1258,7 @@ export function computeCandidateItems(
         enemyHeavyCc: false,
         enemyHeavyAp: threatAnalysis.apThreatPct >= 52,
         enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
+        enemyHasShields: threatAnalysis.needsAntiShield,
         opggBuild,
       },
       patchService,
@@ -681,6 +1269,43 @@ export function computeCandidateItems(
     pushCandidate(2003, 'Consumible Inicial (50g)', 95, { isComponent: true, allowDuplicateCheckBypass: true });
   }
 
+  // 1b. Support Quest Evolution Ready (3867 Bounty of Worlds -> Free 0g pick!) or Missed World Atlas (3865)
+  if (isSupport) {
+    if (ownedIds.has(3867)) {
+      const evo = recommendSupportQuestEvolution(
+        {
+          championName: me.championName,
+          enemyBurstThreat: isEnemyBurstHighForSupport(threatAnalysis, me),
+          isBehindOrDying: me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills,
+          existingItemIds: ownedIds,
+        },
+        patchService,
+      );
+      const evoItem = patchService.getItemById(evo.primaryId);
+      if (evoItem && !addedIds.has(evoItem.id)) {
+        addedIds.add(evoItem.id);
+        results.push({
+          itemId: evoItem.id,
+          name: evoItem.name,
+          goldTotal: 0,
+          remainingCost: 0,
+          canAffordNow: true,
+          isComponent: false,
+          reasonTag: '⚡ ¡Elige Evolución Gratis (0g)!',
+          plaintext: evo.primaryReason,
+          iconUrl: evoItem.iconUrl,
+          priorityScore: 150 + 35,
+        });
+      }
+    } else if (
+      !nonTrinket.some((i) => SUPPORT_STARTER_IDS.has(i.itemID)) &&
+      mainSlots.length < 6 &&
+      liveData.gameData.gameTime >= 150
+    ) {
+      pushCandidate(3865, 'Compra Obligatoria Soporte (400g)', 110, { allowDuplicateCheckBypass: true });
+    }
+  }
+
   // 2. Urgent Cheap 800g Anti-Heal Component if enemy healing is out of control
   if (threatAnalysis.needsAntiHeal && !hasAntiHeal && liveData.gameData.gameTime >= 120) {
     const cheapAntiHealId = isApUser ? 3916 : isTankUser || isSupport ? 3076 : 3123;
@@ -688,10 +1313,11 @@ export function computeCandidateItems(
   }
 
   // 3. Current Target Item in Build Route + its Affordable Recipe Components (300g - 1300g)!
-  const unownedSteps = route.filter((s) => !s.owned && s.stepLabel !== 'Inicio');
+  const unownedSteps = route.filter((s) => !s.owned && s.stepLabel !== 'Inicio' && !s.isQuestEvolution);
   const currentStep = unownedSteps[0];
   const nextStep = unownedSteps[1];
 
+  let cheapestMissingDirectComponentGap = Number.POSITIVE_INFINITY;
   if (currentStep) {
     const targetItem = patchService.getItemById(currentStep.itemId);
     const targetRemaining = computeRemainingCombineCost(currentStep.itemId, ownedCounts, patchService);
@@ -723,6 +1349,8 @@ export function computeCandidateItems(
               allowDuplicateCheckBypass: true,
             });
           } else {
+            const gap = subRem - currentGold;
+            if (gap < cheapestMissingDirectComponentGap) cheapestMissingDirectComponentGap = gap;
             // Check leaf 300g-400g components (Long Sword 350g, Ruby Crystal 400g, Amp Tome 400g, Cloth 300g)
             for (const leafStr of subItem.from ?? []) {
               const leafId = Number.parseInt(leafStr, 10);
@@ -734,8 +1362,8 @@ export function computeCandidateItems(
                 });
               }
             }
-            // Still include the mid-tier component so player sees how close they are
-            pushCandidate(subId, `Siguiente pieza → ${targetItem.name}`, 70, {
+            // Still include the mid-tier component so player sees how close they are (ahead of full unaffordable core!)
+            pushCandidate(subId, `Siguiente pieza → ${targetItem.name}`, 82, {
               isComponent: true,
               buildsIntoName: targetItem.name,
               allowDuplicateCheckBypass: true,
@@ -754,7 +1382,7 @@ export function computeCandidateItems(
     pushCandidate(1001, 'Movilidad Base (300g)', 86, { isComponent: true });
   }
 
-  // 5. Threat-Reactive Cheap Defensive Components (only after 1st core, min 10+, or a fed threat so 1st item isn't delayed!)
+  // 5. Threat-Reactive Cheap Defensive Components (only if slots/route remain, without derailing winning carries!)
   const hasCompletedCore = nonTrinket.some((i) => {
     const p = patchService.getItemById(i.itemID);
     return Boolean(p && !p.isBoots && p.goldTotal >= 2100);
@@ -765,25 +1393,51 @@ export function computeCandidateItems(
   const hasFedAdEnemy = threatAnalysis.enemies.some(
     (e) => e.damageProfile === 'AD' && (e.kills >= 3 || e.level >= me.level + 2),
   );
+  const isBehindOrDying = me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills;
+  const isDamageCarry = isCritUser || isApUser;
+  const unownedStepIds = unownedSteps.map((s) => s.itemId);
 
-  if (
-    threatAnalysis.apThreatPct >= 52 &&
-    !isSupport &&
-    (hasCompletedCore || liveData.gameData.gameTime >= 600 || hasFedApEnemy)
-  ) {
-    if (!isApUser && !isTankUser) {
-      pushCandidate(3155, 'Escudo Anti-AP (1300g)', 75, { isComponent: true });
+  if (unownedSteps.length > 0 && mainSlots.length < 6) {
+    if (
+      threatAnalysis.apThreatPct >= 52 &&
+      !isSupport &&
+      (hasCompletedCore || liveData.gameData.gameTime >= 600 || hasFedApEnemy)
+    ) {
+      const wantsHexdrinker =
+        unownedStepIds.includes(3156) ||
+        (hasFedApEnemy && threatAnalysis.apThreatPct >= 56 && isBehindOrDying);
+      if (!isApUser && !isTankUser && wantsHexdrinker) {
+        pushCandidate(3155, 'Escudo Anti-AP (1300g)', 75, { isComponent: true });
+      }
+      const mrBuildsIntoRoute = isSubcomponentOfAny(1033, unownedStepIds, patchService);
+      const shouldOfferMrMantle =
+        mrBuildsIntoRoute ||
+        isTankUser ||
+        (!isDamageCarry && isBehindOrDying) ||
+        (isDamageCarry && isBehindOrDying && currentGold < 500);
+      if (
+        currentGold < 800 &&
+        shouldOfferMrMantle &&
+        (mrBuildsIntoRoute || cheapestMissingDirectComponentGap > 200)
+      ) {
+        pushCandidate(1033, 'Defensa Barata vs AP (400g)', 62, { isComponent: true });
+      }
+    } else if (
+      threatAnalysis.adThreatPct >= 62 &&
+      currentGold < 800 &&
+      !isSupport &&
+      (hasCompletedCore || liveData.gameData.gameTime >= 600 || hasFedAdEnemy)
+    ) {
+      const armorBuildsIntoRoute = isSubcomponentOfAny(1029, unownedStepIds, patchService);
+      const shouldOfferCloth =
+        armorBuildsIntoRoute ||
+        isTankUser ||
+        (!isDamageCarry && isBehindOrDying) ||
+        (isDamageCarry && isBehindOrDying && currentGold < 500);
+      if (shouldOfferCloth && (armorBuildsIntoRoute || cheapestMissingDirectComponentGap > 200)) {
+        pushCandidate(1029, 'Defensa Barata vs AD (300g)', 62, { isComponent: true });
+      }
     }
-    if (currentGold < 800) {
-      pushCandidate(1033, 'Defensa Barata vs AP (400g)', 70, { isComponent: true });
-    }
-  } else if (
-    threatAnalysis.adThreatPct >= 62 &&
-    currentGold < 800 &&
-    !isSupport &&
-    (hasCompletedCore || liveData.gameData.gameTime >= 600 || hasFedAdEnemy)
-  ) {
-    pushCandidate(1029, 'Defensa Barata vs AD (300g)', 72, { isComponent: true });
   }
 
   // 6. Next step in route + situational items
@@ -878,13 +1532,15 @@ export function computeEarlyMidLateBuild(
   threatAnalysis: ThreatAnalysis,
 ): { early: BuildRouteStep[]; mid: BuildRouteStep[]; late: BuildRouteStep[] } {
   const me = findActivePlayer(liveData);
-  const ownedIds = new Set(me.items.filter((i) => i.slot !== 6).map((i) => i.itemID));
+  const ownedIds = new Set(getOwnedBuildItems(me, patchService).map((i) => i.itemID));
   const coreOnly = buildRoute.filter((s) => s.stepLabel !== 'Inicio');
   const existingIds = new Set(coreOnly.map((s) => s.itemId));
 
-  // Ensure we always have 6 final items when possible (1st Core + Boots | 2nd + 3rd | 4th + 5th)
+  // Ensure we always have 6 final items (or 7 when ADC unlocks the Season 2026 extra Boots slot)
+  const adcExtraBootSlot = hasAdcExtraBootsSlot(me, myRole, patchService);
+  const targetTotal = adcExtraBootSlot ? 7 : 6;
   const padded = [...coreOnly];
-  if (padded.length < 6) {
+  if (padded.length < targetTotal) {
     const plan = getOrderedChampionBuildPlan(
       {
         championName: me.championName,
@@ -893,20 +1549,22 @@ export function computeEarlyMidLateBuild(
         enemyHeavyCc: false,
         enemyHeavyAp: threatAnalysis.apThreatPct >= 52,
         enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
+        enemyHasShields: threatAnalysis.needsAntiShield,
       },
       patchService,
     );
     const extras = [...plan.coreRouteIds, ...plan.situationalIds];
     for (const id of extras) {
-      if (padded.length >= 6) break;
+      if (padded.length >= targetTotal) break;
       if (existingIds.has(id)) continue;
+      if (SUPPORT_STARTER_IDS.has(id)) continue;
       if (myRole !== 'UTILITY' && SUPPORT_ONLY_IDS.has(id)) continue;
-      if (hasMutualExclusivityConflict(id, existingIds, patchService)) continue;
+      if (hasMutualExclusivityConflict(id, existingIds, patchService, { allowMultipleTearInPlan: true })) continue;
       const item = patchService.getItemById(id);
       if (!item || !item.purchasable) continue;
       existingIds.add(id);
       padded.push({
-        stepLabel: `${padded.length}.º Late`,
+        stepLabel: adcExtraBootSlot && padded.length === 6 ? '6.º Extra' : `${padded.length}.º Late`,
         itemId: item.id,
         name: item.name,
         goldTotal: item.goldTotal,
@@ -920,8 +1578,204 @@ export function computeEarlyMidLateBuild(
   return {
     early: padded.slice(0, 2),
     mid: padded.slice(2, 4),
-    late: padded.slice(4, 6),
+    late: padded.slice(4, targetTotal),
   };
+}
+
+export function computeBuildAlternatives(params: {
+  liveData: LiveGameData;
+  patchService: PatchSyncService;
+  myRole: Role;
+  threatAnalysis: ThreatAnalysis;
+  earlyMidLateBuild: { early: BuildRouteStep[]; mid: BuildRouteStep[]; late: BuildRouteStep[] };
+  laneDeltas: LanePowerDelta[];
+  opggBuild?: OpggChampionBuild | null;
+}): BuildAlternativeOption[] {
+  const { liveData, patchService, myRole, threatAnalysis, earlyMidLateBuild, laneDeltas, opggBuild } = params;
+  const me = findActivePlayer(liveData);
+  const ownedIds = new Set(getOwnedBuildItems(me, patchService).map((i) => i.itemID));
+  const plannedSteps = [...earlyMidLateBuild.early, ...earlyMidLateBuild.mid, ...earlyMidLateBuild.late];
+  const plannedIds = new Set(plannedSteps.map((s) => s.itemId));
+
+  const tags = patchService.getChampionTags(me.championName);
+  const isSupport = myRole === 'UTILITY';
+  const isAp = tags.damageProfile === 'AP';
+  const isTank = tags.isTank;
+  const isCritBuild =
+    myRole === 'BOTTOM' ||
+    Array.from(ownedIds).some((id) => CRIT_ITEM_IDS.has(id)) ||
+    Array.from(plannedIds).some((id) => CRIT_ITEM_IDS.has(id));
+
+  const myLaneDelta = laneDeltas.find((l) => l.role === myRole);
+  const isSnowballing = me.scores.kills - me.scores.deaths >= 2 || myLaneDelta?.status === 'WINNING';
+
+  const alts: BuildAlternativeOption[] = [];
+  const addedAltIds = new Set<number>();
+  const defaultReplaceTarget = plannedSteps
+    .filter((s) => !s.owned && !patchService.getItemById(s.itemId)?.isBoots)
+    .slice(-1)[0]?.name;
+
+  const tryPushAlt = (itemId: number, badge: string, whenToBuy: string) => {
+    if (alts.length >= 3) return;
+    if (!Number.isFinite(itemId) || itemId <= 0) return;
+    if (addedAltIds.has(itemId) || ownedIds.has(itemId) || plannedIds.has(itemId)) return;
+    if (!isSupport && SUPPORT_ONLY_IDS.has(itemId)) return;
+    if (itemId === SERPENTS_FANG_ID && !threatAnalysis.needsAntiShield) return;
+    if (!patchService.isValidItemId(itemId)) return;
+    // Strictly never conflict with items the player ALREADY owns in inventory!
+    if (hasMutualExclusivityConflict(itemId, ownedIds, patchService)) return;
+
+    const item = patchService.getItemById(itemId);
+    if (!item || !item.purchasable || item.isBoots) return;
+
+    const familyStep = plannedSteps.find(
+      (s) => !s.owned && areItemsInSameExclusiveFamily(itemId, s.itemId, patchService),
+    );
+    addedAltIds.add(itemId);
+    alts.push({
+      itemId: item.id,
+      name: item.name,
+      goldTotal: item.goldTotal,
+      iconUrl: item.iconUrl,
+      badge,
+      whenToBuy,
+      replacesItemName: familyStep?.name ?? defaultReplaceTarget,
+    });
+  };
+
+  // 0. Support Quest Evolution alternative (only BEFORE the player picks their evolution!)
+  if (isSupport && !Array.from(ownedIds).some((id) => SUPPORT_FINAL_EVOLUTION_IDS.has(id))) {
+    const isBehindOrDying = me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills;
+    const evo = recommendSupportQuestEvolution(
+      {
+        championName: me.championName,
+        enemyBurstThreat: isEnemyBurstHighForSupport(threatAnalysis, me),
+        isBehindOrDying,
+        existingItemIds: [...ownedIds, ...plannedIds],
+      },
+      patchService,
+    );
+    const altEvoItem = patchService.getItemById(evo.alternateId);
+    const primaryEvoItem = patchService.getItemById(evo.primaryId);
+    if (altEvoItem && !addedAltIds.has(altEvoItem.id) && !ownedIds.has(altEvoItem.id)) {
+      addedAltIds.add(altEvoItem.id);
+      alts.push({
+        itemId: altEvoItem.id,
+        name: altEvoItem.name,
+        goldTotal: 0,
+        iconUrl: altEvoItem.iconUrl,
+        badge: evo.alternateBadge,
+        whenToBuy: evo.alternateReason,
+        replacesItemName: primaryEvoItem?.name,
+      });
+    }
+  }
+
+  // 1. Hyper-reactive counter to an enemy pivoting off-meta (e.g. AP Malphite, Hybrid Volibear, AD Sion)
+  const offMetaEnemies = threatAnalysis.enemies.filter((e) => e.isOffMetaBuild);
+  for (const enemy of offMetaEnemies) {
+    if (enemy.damageProfile === 'AP' || enemy.damageProfile === 'HYBRID') {
+      const antiApCandidates = isSupport
+        ? [3222, 3190]
+        : isTank
+          ? [4401, 6665, 3065]
+          : isAp
+            ? [3102, 3157]
+            : isCritBuild
+              ? [3156, 3139, 3026]
+              : [3156, 6665, 4401, 3065];
+      for (const cid of antiApCandidates) {
+        const before = alts.length;
+        tryPushAlt(
+          cid,
+          `🔄 VS ${enemy.championName.toUpperCase()} ${enemy.detectedBuildLabel?.toUpperCase() ?? 'AP'}`,
+          `${enemy.championName} se armó ${enemy.detectedBuildLabel ?? 'AP'}: corta su daño mágico.`,
+        );
+        if (alts.length > before) break;
+      }
+    } else if (enemy.damageProfile === 'AD') {
+      const antiAdCandidates = isTank ? [3143, 3075] : isAp ? [3157] : [6333, 3026, 3143];
+      for (const cid of antiAdCandidates) {
+        const before = alts.length;
+        tryPushAlt(
+          cid,
+          `🔄 VS ${enemy.championName.toUpperCase()} AD`,
+          `${enemy.championName} fue a daño físico: evita que te deletee.`,
+        );
+        if (alts.length > before) break;
+      }
+    } else if (enemy.isTank) {
+      const penCandidates = isAp ? [3135, 3137] : isCritBuild ? [3036, 3033] : [3071, 6694];
+      for (const cid of penCandidates) {
+        const before = alts.length;
+        tryPushAlt(
+          cid,
+          `🔄 VS ${enemy.championName.toUpperCase()} TANQUE`,
+          `${enemy.championName} se cerró a resistencias: necesitas penetración.`,
+        );
+        if (alts.length > before) break;
+      }
+    }
+  }
+
+  const opggExtras = [...(opggBuild?.fourthItemIds ?? []), ...(opggBuild?.fifthItemIds ?? [])];
+
+  // 2. Snowball offensive pivot if player is ahead
+  if (isSnowballing && !isSupport) {
+    const snowballPool = [
+      ...opggExtras.filter((id) => {
+        const it = patchService.getItemById(id);
+        return Boolean(it && !it.isArmor && !it.isMagicResist);
+      }),
+      ...(isAp ? [3089, 4645] : isCritBuild ? [3031, 3072, 6699] : isTank ? [6662, 3068] : [6692, 6699, 3142]),
+    ];
+    for (const cid of snowballPool) {
+      const before = alts.length;
+      tryPushAlt(cid, '🔥 OPCIÓN SNOWBALL', 'Vas por delante: maximiza daño para cerrar la partida.');
+      if (alts.length > before) break;
+    }
+  }
+
+  // 3. Survival / Defensive pivot tailored to live AD/AP split
+  const survivalPool = isSupport
+    ? [3190, 3107, 3222]
+    : threatAnalysis.apThreatPct >= 50
+      ? isTank
+        ? [4401, 6665, 3065]
+        : isAp
+          ? [3102, 3157]
+          : isCritBuild
+            ? [3156, 3139, 6673, 3026]
+            : [3156, 6665, 6333]
+      : isTank
+        ? [3143, 3075, 6665]
+        : isAp
+          ? [3157, 3102]
+          : isCritBuild
+            ? [3026, 6673, 6333]
+            : [6333, 3026, 3053];
+  for (const cid of survivalPool) {
+    const before = alts.length;
+    tryPushAlt(
+      cid,
+      '🛡️ SUPERVIVENCIA',
+      threatAnalysis.apThreatPct >= 50
+        ? 'Si el burst mágico enemigo no te deja pelear cómodo.'
+        : 'Si te están focuseando con daño físico al entrar.',
+    );
+    if (alts.length > before) break;
+  }
+
+  // 4. Viable meta / archetype flex (e.g. Trinity vs Essence Reaver bruiser pivot, or unused OP.GG 4th/5th slot)
+  if (!isAp && !isSupport && plannedIds.has(3508) && myRole !== 'BOTTOM') {
+    tryPushAlt(3078, '⚔️ VARIANTE DUELO', 'Si prefieres más vida y peleas largas en vez de full crítico.');
+  }
+  for (const cid of opggExtras) {
+    if (alts.length >= 3) break;
+    tryPushAlt(cid, '📊 VARIANTE OP.GG', 'Alternativa meta sólida para 4.º o 5.º slot según la partida.');
+  }
+
+  return alts.slice(0, 3);
 }
 
 export function computeDangerAlerts(
@@ -1080,33 +1934,38 @@ export function computeGlanceableTacticalPlan(params: {
     teamGoldDiff = 0,
   } = params;
 
-  const nonTrinket = me.items.filter((i) => i.slot !== 6);
+  const mainSlots = getMainInventoryItems(me, patchService);
+  const nonTrinket = getOwnedBuildItems(me, patchService);
+  const fullBuild = isPlayerFullBuild(me, patchService);
   const hasAntiHeal = nonTrinket.some((i) => patchService.getItemById(i.itemID)?.isAntiHeal);
   const affordablePrimary = candidateItems.find((c) => c.canAffordNow);
-  const canFinishCore = Boolean(affordablePrimary && !affordablePrimary.isComponent && affordablePrimary.goldTotal >= 900);
-  const lvl1Start = nonTrinket.length === 0 && currentGold >= 450 && gameTimeSec < 120;
-  const urgentAntiHealBack = threatAnalysis.needsAntiHeal && !hasAntiHeal && currentGold >= 800;
+  const canFinishCore = Boolean(!fullBuild && affordablePrimary && !affordablePrimary.isComponent && affordablePrimary.goldTotal >= 900);
+  const lvl1Start = mainSlots.length === 0 && currentGold >= 450 && gameTimeSec < 120;
+  const urgentAntiHealBack = !fullBuild && threatAnalysis.needsAntiHeal && !hasAntiHeal && currentGold >= 800;
 
   const lastPurchaseSec = tracker?.lastPurchaseGameTimeSec ?? -999;
   const justBoughtInShop = !lvl1Start && lastPurchaseSec >= 0 && gameTimeSec - lastPurchaseSec < 40;
 
-  const shouldBackNow = Boolean(!justBoughtInShop && (lvl1Start || urgentAntiHealBack || canFinishCore || currentGold >= 1100));
-  const backReasonShort = justBoughtInShop
-    ? 'Recién comprado'
-    : lvl1Start
-      ? 'Compra Inicial'
-      : urgentAntiHealBack
-        ? 'Cortacuras 800g'
-        : canFinishCore && affordablePrimary
-          ? shortItemName(affordablePrimary.name)
-          : currentGold >= 1100
-            ? `${currentGold}g listos`
-            : 'Sigue en mapa';
+  const shouldBackNow = Boolean(!fullBuild && !justBoughtInShop && (lvl1Start || urgentAntiHealBack || canFinishCore || currentGold >= 1100));
+  const backReasonShort = fullBuild
+    ? 'Full Build (6/6)'
+    : justBoughtInShop
+      ? 'Recién comprado'
+      : lvl1Start
+        ? 'Compra Inicial'
+        : urgentAntiHealBack
+          ? 'Cortacuras 800g'
+          : canFinishCore && affordablePrimary
+            ? shortItemName(affordablePrimary.name)
+            : currentGold >= 1100
+              ? `${currentGold}g listos`
+              : 'Sigue en mapa';
 
-  const bestLane = [...laneDeltas]
+  const laneOnlyDeltas = laneDeltas.filter((l) => l.role !== 'JUNGLE');
+  const bestLane = [...laneOnlyDeltas]
     .filter((l) => l.status !== 'DANGER_1V2')
-    .sort((a, b) => b.gankSetupScore - a.gankSetupScore)[0] ?? laneDeltas[0];
-  const dangerLane = laneDeltas.find((l) => l.status === 'DANGER_1V2');
+    .sort((a, b) => b.gankSetupScore - a.gankSetupScore)[0] ?? laneOnlyDeltas[0];
+  const dangerLane = laneOnlyDeltas.find((l) => l.status === 'DANGER_1V2');
   const nextDragonInSec = liveData ? computeNextDragonInSec(liveData) : null;
   const eventsList = liveData?.events?.Events ?? [];
   let hordeKills = 0;
@@ -1514,6 +2373,7 @@ export function computeGlanceableTacticalPlan(params: {
   const combos: TacticalComboCard[] = [];
   if (myRole === 'UTILITY') {
     const adcAlly = laneDeltas.find((l) => l.role === 'BOTTOM')?.allyChampion ?? 'tu carry';
+    const peelKey: SkillKey = SUPPORT_PEEL_KEY_MAP[normKey(me.championName)] ?? 'E';
     flowSteps.push(
       {
         step: '2. MAPA',
@@ -1527,7 +2387,7 @@ export function computeGlanceableTacticalPlan(params: {
         title: `PEEL A ${adcAlly.slice(0, 6).toUpperCase()}`,
         sub: topThreat ? `Corta a ${topThreat.championName}` : 'Protege backline',
         tone: 'ok',
-        spellKey: 'E',
+        spellKey: peelKey,
       },
     );
     combos.push(
@@ -1540,7 +2400,7 @@ export function computeGlanceableTacticalPlan(params: {
       {
         triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
         trigger: topThreat ? `Si ${topThreat.championName} entra` : 'Si saltan a tu carry',
-        actionSpellKey: 'E',
+        actionSpellKey: peelKey,
         actionText: 'Guarda CC para cortar entrada',
       },
     );
@@ -1604,6 +2464,27 @@ export function computeGlanceableTacticalPlan(params: {
         emoji: playstyleStance.mode === 'PASSIVE' ? '⚠️' : '🧭',
       },
     );
+    const myTags = patchService.getChampionTags(me.championName);
+    const dangerCombo: TacticalComboCard = myTags.hasMobility
+      ? {
+          triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
+          trigger: topThreat ? `Ojo con ${topThreat.championName}` : 'Si falta rival en mapa',
+          actionSpellKey: 'E',
+          actionText: 'Pingea y guarda escape',
+        }
+      : myTags.hasHardCC
+        ? {
+            triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
+            trigger: topThreat ? `Ojo con ${topThreat.championName}` : 'Si falta rival en mapa',
+            actionSpellKey: 'E',
+            actionText: 'Pingea y guarda tu CC',
+          }
+        : {
+            triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
+            trigger: topThreat ? `Ojo con ${topThreat.championName}` : 'Si falta rival en mapa',
+            actionSpellKey: 'W',
+            actionText: 'Pingea MIA y respeta rango',
+          };
     combos.push(
       {
         triggerIcon: '🌊',
@@ -1611,12 +2492,7 @@ export function computeGlanceableTacticalPlan(params: {
         actionSpellKey: 'Q',
         actionText: 'Estrella oleada en torre rival',
       },
-      {
-        triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
-        trigger: topThreat ? `Ojo con ${topThreat.championName}` : 'Si falta rival en mapa',
-        actionSpellKey: 'E',
-        actionText: 'Pingea y guarda escape',
-      },
+      dangerCombo,
     );
   } else {
     // BOTTOM (ADC)
@@ -1734,8 +2610,16 @@ export function computeGankRisk(params: {
     };
   }
 
-  const enemyJgl = enemies.find((p) => inferLivePlayerRole(p, patchService) === 'JUNGLE') ?? null;
-  const enemyMid = enemies.find((p) => inferLivePlayerRole(p, patchService) === 'MIDDLE') ?? null;
+  const alliesForRisk = liveData.allPlayers.filter((p) => p.team === me.team);
+  const allyRolesMap = resolveTeamRoles(
+    alliesForRisk,
+    patchService,
+    new Map([[me, myRole]]),
+  );
+  const enemyRolesMap = resolveTeamRoles(enemies, patchService);
+
+  const enemyJgl = enemies.find((p) => enemyRolesMap.get(p) === 'JUNGLE') ?? null;
+  const enemyMid = enemies.find((p) => enemyRolesMap.get(p) === 'MIDDLE') ?? null;
   const myTags = patchService.getChampionTags(me.championName);
   const myLaneDelta = laneDeltas.find((l) => l.role === myRole);
   const oppChampName = myLaneDelta?.enemyChampion ?? '';
@@ -1748,8 +2632,7 @@ export function computeGankRisk(params: {
 
   // Map known player names to their lane side for kill-event side inference (shared by enemy & ally jungler checks)
   const sideByPlayerName = new Map<string, 'TOP' | 'BOT' | 'MID'>();
-  for (const p of liveData.allPlayers) {
-    const r = inferLivePlayerRole(p, patchService);
+  for (const [p, r] of [...allyRolesMap.entries(), ...enemyRolesMap.entries()]) {
     const s: 'TOP' | 'BOT' | 'MID' | null =
       r === 'TOP' ? 'TOP' : r === 'BOTTOM' || r === 'UTILITY' ? 'BOT' : r === 'MIDDLE' ? 'MID' : null;
     if (!s) continue;
@@ -1923,9 +2806,7 @@ export function computeGankRisk(params: {
 
   // Ally Jungler gank window assessment (100% Riot Vanguard-safe live signals)
   const allyJgl =
-    liveData.allPlayers
-      .filter((p) => p.team === me.team && p !== me)
-      .find((p) => inferLivePlayerRole(p, patchService) === 'JUNGLE') ?? null;
+    alliesForRisk.find((p) => p !== me && allyRolesMap.get(p) === 'JUNGLE') ?? null;
 
   let allyJungler: AllyGankWindow | null = null;
   if (allyJgl) {
@@ -2041,17 +2922,33 @@ export function buildGameMathSnapshot(
   const spentSkillHistory = tracker.spentSkillHistory;
 
   const me = findActivePlayer(liveData);
+  const allies = liveData.allPlayers.filter((p) => p.team === me.team);
+  const enemies = liveData.allPlayers.filter((p) => p.team !== me.team);
+  const allyRoles = resolveTeamRoles(allies, patchService);
   const manualRole = tracker.manualRoleOverride;
+  const meCannotBeJungle = hasSummonerSpellsInfo(me) && !playerHasSmite(me);
+  const explicitMePos = normalizeRole(me.position);
+  const inheritedLcuRole =
+    tracker.inheritedLcuRole &&
+    tracker.inheritedLcuRole !== 'UNKNOWN' &&
+    !(tracker.inheritedLcuRole === 'JUNGLE' && meCannotBeJungle)
+      ? tracker.inheritedLcuRole
+      : undefined;
+
   const myRole: Role =
-    manualRole && manualRole !== 'AUTO' ? manualRole : inferLivePlayerRole(me, patchService);
+    manualRole && manualRole !== 'AUTO'
+      ? manualRole
+      : playerHasSmite(me)
+        ? 'JUNGLE'
+        : explicitMePos !== 'UNKNOWN' && !(explicitMePos === 'JUNGLE' && meCannotBeJungle)
+          ? explicitMePos
+          : inheritedLcuRole ?? allyRoles.get(me) ?? inferLivePlayerRole(me, patchService);
   const opggBuild = opggService?.getChampionBuild(me.championName, myRole) ?? null;
   const gameTimeSec = Math.max(1, Math.floor(liveData.gameData.gameTime));
   const minutes = Math.max(1, gameTimeSec / 60);
   const csPerMin = Number((me.scores.creepScore / minutes).toFixed(1));
   const csTargetPerMin = CS_TARGET_BY_ROLE[myRole];
 
-  const allies = liveData.allPlayers.filter((p) => p.team === me.team);
-  const enemies = liveData.allPlayers.filter((p) => p.team !== me.team);
   const teamItemGoldAlly = allies.reduce((acc, p) => acc + getPlayerItemGold(p, patchService), 0);
   const teamItemGoldEnemy = enemies.reduce((acc, p) => acc + getPlayerItemGold(p, patchService), 0);
 
@@ -2070,6 +2967,15 @@ export function buildGameMathSnapshot(
   );
   const buildRoute = computeBuildRoute(liveData, patchService, myRole, threatAnalysis, opggBuild);
   const earlyMidLateBuild = computeEarlyMidLateBuild(buildRoute, liveData, patchService, myRole, threatAnalysis);
+  const buildAlternatives = computeBuildAlternatives({
+    liveData,
+    patchService,
+    myRole,
+    threatAnalysis,
+    earlyMidLateBuild,
+    laneDeltas,
+    opggBuild,
+  });
   const candidateItems = computeCandidateItems(liveData, patchService, myRole, threatAnalysis, buildRoute, opggBuild);
   const dangerAlerts = computeDangerAlerts(threatAnalysis, laneDeltas, towerState, myRole, patchService, gameTimeSec);
   const gankRisk = computeGankRisk({
@@ -2135,6 +3041,7 @@ export function buildGameMathSnapshot(
     skillPlan,
     buildRoute,
     earlyMidLateBuild,
+    buildAlternatives,
     candidateItems,
     recentObjectives,
   };
@@ -2780,6 +3687,11 @@ export function analyzeDraftComposition(
 
   const opggLocalBuild = opggService?.getChampionBuild(champSelect.localChampionName, myRole) ?? null;
 
+  const enemyHasShields =
+    champSelect.theirTeam
+      .filter((s) => s.championId > 0)
+      .filter((s) => HEAVY_SHIELD_CHAMPS.has(normKey(s.championName))).length >= 2;
+
   const setup = buildChampionRuneAndItemSetup(
     {
       championName: champSelect.localChampionName,
@@ -2788,6 +3700,7 @@ export function analyzeDraftComposition(
       enemyHeavyCc,
       enemyHeavyAp,
       enemyHeavyAd,
+      enemyHasShields,
       opggBuild: opggLocalBuild,
     },
     patchService,

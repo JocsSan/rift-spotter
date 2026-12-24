@@ -353,3 +353,118 @@ test('POST /api/settings/role overrides champ select role, carries into live gam
     await server.stop();
   }
 });
+
+test('Server inherits LCU role into IN_GAME on Auto and re-syncs shop item set when OP.GG build resolves', async () => {
+  const patchService = new PatchSyncService();
+  patchService.syncPatch = async () => ({ version: patchService.getPatchVersion(), source: 'fallback' });
+
+  const aiOrchestrator = new AiOrchestratorService(patchService, {
+    geminiApiKey: '',
+    ollamaUrl: '',
+  });
+
+  const lcuConnector = new LcuConnectorService(patchService, { forceConnected: true });
+  lcuConnector.start = () => {};
+  lcuConnector.stop = () => {};
+  lcuConnector.applyRunePage = async (payload) => ({ ok: true, message: `Runas ${payload.name}` });
+  const itemSetCalls: Array<{ title: string; mainIds: string[] }> = [];
+  lcuConnector.applyItemSet = async (_champId, title, blocks) => {
+    itemSetCalls.push({ title, mainIds: (blocks[1]?.items ?? []).map((i) => i.id) });
+    return { ok: true, message: `Tienda ${title}` };
+  };
+  lcuConnector.applySummonerSpells = async () => ({ ok: true, message: 'OK' });
+
+  const liveMonitor = new LiveClientMonitorService();
+  liveMonitor.start = () => {};
+  liveMonitor.stop = () => {};
+
+  const opggService = new OpggMetaService();
+  opggService.loadCachedLaneMeta = async () => false;
+  opggService.syncLaneMeta = async () => false;
+  let loaded = false;
+  let resolveOpgg!: (b: OpggChampionBuild) => void;
+  const opggPromise = new Promise<OpggChampionBuild>((r) => {
+    resolveOpgg = r;
+  });
+  opggService.hasChampionBuild = () => loaded;
+  opggService.getChampionBuild = (championName, role) =>
+    loaded
+      ? {
+          championName,
+          role,
+          source: 'opgg',
+          fetchedAt: new Date().toISOString(),
+          starterIds: [1054, 2003],
+          bootsId: 3111,
+          coreItemIds: [3071, 6333, 3065],
+          fourthItemIds: [3075],
+          fifthItemIds: [3742],
+          runePage: {
+            primaryStyleId: 8000,
+            subStyleId: 8400,
+            selectedPerkIds: [8010, 9111, 9104, 8299, 8473, 8451, 5008, 5008, 5001],
+          },
+          skillOrder: ['Q', 'W', 'E'],
+          summonerSpellIds: [4, 12],
+          weakCounters: [],
+        }
+      : null;
+  opggService.ensureChampionBuildLoaded = async () => opggPromise;
+
+  const server = createCopilotServer({
+    patchService,
+    aiOrchestrator,
+    lcuConnector,
+    liveMonitor,
+    opggService,
+    port: 0,
+  });
+
+  await server.start(true);
+  try {
+    // 1. Champ Select assigns TOP (even while manualRoleOverride === 'AUTO')
+    const baseCs = getDemoScenario('champ_select_demo').champSelect!;
+    lcuConnector.setMockChampSelect({
+      ...baseCs,
+      localAssignedPosition: 'TOP',
+      localChampionId: 19,
+      localChampionName: 'Warwick',
+      myTeam: baseCs.myTeam.map((s) =>
+        s.isLocalPlayer ? { ...s, assignedPosition: 'TOP', championId: 19, championName: 'Warwick' } : s,
+      ),
+    });
+
+    await new Promise((r) => setTimeout(r, 950));
+    const countBeforeOpgg = itemSetCalls.length;
+    assert.ok(countBeforeOpgg >= 1, 'Expected initial auto item set apply in Champ Select');
+
+    // 2. OP.GG build finishes loading -> setupSig MUST change and re-sync LCU item set!
+    loaded = true;
+    resolveOpgg(opggService.getChampionBuild('Warwick', 'TOP')!);
+    await new Promise((r) => setTimeout(r, 1050));
+    assert.ok(
+      itemSetCalls.length > countBeforeOpgg,
+      `Expected LCU item set re-sync after OP.GG loaded (before=${countBeforeOpgg}, after=${itemSetCalls.length})`,
+    );
+
+    // 3. Transition to live game with empty position & no spells -> MUST inherit TOP from LCU!
+    const liveBase = getDemoScenario('top_earlygame').liveData!;
+    lcuConnector.setMockChampSelect(null);
+    liveMonitor.setMockState({
+      ...liveBase,
+      allPlayers: [
+        {
+          ...liveBase.allPlayers[0],
+          championName: 'Warwick',
+          position: '',
+          items: [],
+          summonerSpells: undefined,
+        },
+      ],
+    });
+    const inGameState = server.computeState();
+    assert.equal(inGameState.mathSnapshot?.myRole, 'TOP', 'Must inherit TOP from LCU when live position is empty');
+  } finally {
+    await server.stop();
+  }
+});
