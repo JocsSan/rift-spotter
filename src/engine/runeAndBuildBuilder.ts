@@ -1,0 +1,480 @@
+import { getMetaChampion } from '../data/metaChampionStats.js';
+import type { OpggChampionBuild } from '../services/opggMetaService.js';
+import type { PatchSyncService } from '../services/patchSync.js';
+import type { LcuItemSetBlock, LcuRunePagePayload, Role } from '../types/lol.js';
+import { deduplicateExclusiveItemList } from './itemExclusivity.js';
+
+export interface ChampSetupContext {
+  championName: string;
+  role: Role;
+  enemyHasHighHeal: boolean;
+  enemyHeavyCc: boolean;
+  enemyHeavyAp: boolean;
+  enemyHeavyAd: boolean;
+  opggBuild?: OpggChampionBuild | null;
+  ownedItemIds?: number[];
+}
+
+export interface OrderedChampionBuildPlan {
+  starterIds: number[];
+  cheapBackComponentIds: number[];
+  bootsId: number;
+  coreRouteIds: number[];
+  situationalIds: number[];
+}
+
+export interface RecommendedSummonerSpells {
+  spell1Id: number; // Default D: Flash (4)
+  spell2Id: number; // Default F: Role spell
+  label: string;
+}
+
+export interface GeneratedChampSetup {
+  archetypeLabel: string;
+  runePage: LcuRunePagePayload;
+  buildPlan: OrderedChampionBuildPlan;
+  recommendedSpells: RecommendedSummonerSpells;
+  itemSet: {
+    title: string;
+    blocks: LcuItemSetBlock[];
+  };
+}
+
+const SUPPORT_ONLY_IDS = new Set([3865, 3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6617, 6620, 6621]);
+
+function norm(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+const ENCHANTER_SET = new Set([
+  'lulu', 'soraka', 'nami', 'janna', 'karma', 'sona', 'milio', 'yuumi', 'seraphine', 'renata', 'ivern', 'zilean',
+]);
+
+const ENGAGE_TANK_SET = new Set([
+  'thresh', 'nautilus', 'leona', 'alistar', 'braum', 'rell', 'blitzcrank', 'rakan', 'taric',
+  'amumu', 'zac', 'sejuani', 'rammus', 'maokai', 'skarner', 'nunu', 'poppy', 'shen', 'malphite', 'galio',
+]);
+
+const GRASP_TANK_SET = new Set([
+  'ornn', 'drmundo', 'sion', 'chogath', 'tahmkench', 'ksante', 'singed', 'yorick', 'nasus',
+]);
+
+const AD_ASSASSIN_SET = new Set([
+  'khazix', 'zed', 'talon', 'rengar', 'qiyana', 'naafiri', 'pyke', 'shaco', 'kayn', 'bluekayn', 'pantheon',
+]);
+
+const AP_ASSASSIN_OR_BURST_JUNGLE_SET = new Set([
+  'evelynn', 'elise', 'nidalee', 'ekko', 'fizz', 'katarina', 'akali', 'leblanc', 'fiddlesticks', 'taliyah',
+]);
+
+const AP_FIGHTER_CONQUEROR_SET = new Set([
+  'diana', 'sylas', 'lillia', 'mordekaiser', 'gwen', 'vladimir', 'swain', 'rumble', 'volibear', 'udyr',
+]);
+
+const PTA_OR_FLEET_MARKSMAN_SET = new Set([
+  'urgot', 'ezreal', 'lucian', 'missfortune', 'jhin', 'caitlyn', 'vayne', 'tristana', 'akshan', 'kaisa',
+]);
+
+const LETHAL_TEMPO_SET = new Set([
+  'jinx', 'ashe', 'kogmaw', 'twitch', 'sivir', 'xayah', 'varus', 'aphelios', 'zeri', 'kalista', 'draven',
+  'masteryi', 'yasuo', 'yone', 'tryndamere', 'belveth', 'nocturne', 'trundle', 'warwick',
+]);
+
+const SPELL_LABELS: Record<number, string> = {
+  4: 'Destello',
+  11: 'Castigo',
+  12: 'Teleportación',
+  14: 'Ignición',
+  3: 'Extenuación',
+  6: 'Fantasmal',
+  7: 'Curación',
+  21: 'Barrera',
+  1: 'Limpiar',
+};
+
+export function recommendSummonerSpells(ctx: ChampSetupContext): RecommendedSummonerSpells {
+  if (ctx.opggBuild?.summonerSpellIds) {
+    const [s1, s2] = ctx.opggBuild.summonerSpellIds;
+    // Keep Flash (4) on D by default
+    const spell1Id = s2 === 4 ? s2 : s1;
+    const spell2Id = s2 === 4 ? s1 : s2;
+    const l1 = SPELL_LABELS[spell1Id] ?? `Hechizo ${spell1Id}`;
+    const l2 = SPELL_LABELS[spell2Id] ?? `Hechizo ${spell2Id}`;
+    return { spell1Id, spell2Id, label: `${l1} (D) + ${l2} (F)` };
+  }
+  const key = norm(ctx.championName);
+  // Flash (4) on D, secondary spell on F
+  if (ctx.role === 'JUNGLE') {
+    return { spell1Id: 4, spell2Id: 11, label: 'Destello (D) + Castigo (F)' };
+  }
+  if (ctx.role === 'UTILITY') {
+    if (ENCHANTER_SET.has(key)) {
+      return { spell1Id: 4, spell2Id: 3, label: 'Destello (D) + Extenuación (F)' };
+    }
+    return ctx.enemyHeavyAd
+      ? { spell1Id: 4, spell2Id: 3, label: 'Destello (D) + Extenuación (F)' }
+      : { spell1Id: 4, spell2Id: 14, label: 'Destello (D) + Ignición (F)' };
+  }
+  if (ctx.role === 'BOTTOM') {
+    return { spell1Id: 4, spell2Id: 21, label: 'Destello (D) + Barrera (F)' };
+  }
+  if (ctx.role === 'MIDDLE') {
+    if (AD_ASSASSIN_SET.has(key) || AP_ASSASSIN_OR_BURST_JUNGLE_SET.has(key) || key === 'yasuo') {
+      return { spell1Id: 4, spell2Id: 14, label: 'Destello (D) + Ignición (F)' };
+    }
+    return { spell1Id: 4, spell2Id: 12, label: 'Destello (D) + Teleportación (F)' };
+  }
+  // TOP
+  if (key === 'darius' || key === 'olaf' || key === 'pantheon') {
+    return { spell1Id: 4, spell2Id: 14, label: 'Destello (D) + Ignición (F)' };
+  }
+  return { spell1Id: 4, spell2Id: 12, label: 'Destello (D) + Teleportación (F)' };
+}
+
+export function getOrderedChampionBuildPlan(
+  ctx: ChampSetupContext,
+  patchService: PatchSyncService,
+): OrderedChampionBuildPlan {
+  const key = norm(ctx.championName);
+  const meta = getMetaChampion(ctx.championName);
+  const tags = patchService.getChampionTags(ctx.championName);
+  const isSupport = ctx.role === 'UTILITY';
+  const isJungle = ctx.role === 'JUNGLE';
+  const isAp = tags.damageProfile === 'AP';
+  const isPureTank = tags.isTank;
+
+  const opgg = ctx.opggBuild ?? null;
+
+  // 1. Starters (500g) - prefer OP.GG live starter when valid, enforcing strict role invariants
+  const JUNGLE_PET_IDS = new Set([1101, 1102, 1103]);
+  const LANE_STARTER_IDS = new Set([1054, 1055, 1056, 1082, 1083]);
+  const SUPPORT_STARTER_IDS = new Set([3865]);
+
+  let starterIds: number[];
+  const validOpggStarters = (opgg?.starterIds ?? []).filter((id) => patchService.isValidItemId(id));
+  if (isJungle) {
+    const jungleFiltered = validOpggStarters.filter(
+      (id) => !LANE_STARTER_IDS.has(id) && !SUPPORT_STARTER_IDS.has(id),
+    );
+    if (jungleFiltered.some((id) => JUNGLE_PET_IDS.has(id))) {
+      starterIds = jungleFiltered;
+    } else {
+      starterIds = isPureTank
+        ? [1103, 2003]
+        : AD_ASSASSIN_SET.has(key) || key === 'ekko' || key === 'masteryi' || key === 'maestroyi'
+          ? [1102, 2003]
+          : [1101, 2003];
+    }
+  } else if (isSupport) {
+    const supFiltered = validOpggStarters.filter((id) => !JUNGLE_PET_IDS.has(id));
+    starterIds = supFiltered.some((id) => SUPPORT_STARTER_IDS.has(id)) ? supFiltered : [3865, 2003, 2003];
+  } else {
+    const laneFiltered = validOpggStarters.filter(
+      (id) => !JUNGLE_PET_IDS.has(id) && !SUPPORT_STARTER_IDS.has(id),
+    );
+    if (laneFiltered.length > 0) {
+      starterIds = laneFiltered;
+    } else if (isAp) {
+      starterIds = [1056, 2003, 2003];
+    } else if (isPureTank || key === 'urgot' || key === 'darius' || key === 'garen' || key === 'sett') {
+      starterIds = [1054, 2003];
+    } else {
+      starterIds = [1055, 2003];
+    }
+  }
+
+  // 2. Boots (threat-adaptive overrides even over OP.GG default boots!)
+  let bootsId = 3047;
+  if (opgg?.bootsId && patchService.isValidItemId(opgg.bootsId)) {
+    bootsId = opgg.bootsId;
+  } else if (isSupport && (ENCHANTER_SET.has(key) || ENGAGE_TANK_SET.has(key))) {
+    bootsId = ctx.enemyHeavyCc ? 3111 : 3158;
+  } else if (isAp) {
+    bootsId = ctx.enemyHeavyCc ? 3111 : 3020;
+  } else if (ctx.role === 'BOTTOM' || LETHAL_TEMPO_SET.has(key)) {
+    bootsId = key === 'jhin' ? 3009 : 3006;
+    if (!patchService.isValidItemId(bootsId)) bootsId = 3006;
+  } else if (ctx.enemyHeavyCc || ctx.enemyHeavyAp) {
+    bootsId = 3111;
+  } else {
+    bootsId = 3047;
+  }
+  // Override boots reactively against heavy enemy CC/AP or heavy AD (except ADC Berserker/Swiftness core)
+  if (!isSupport && ctx.role !== 'BOTTOM' && !isAp) {
+    if (ctx.enemyHeavyCc || ctx.enemyHeavyAp) bootsId = 3111;
+    else if (ctx.enemyHeavyAd && bootsId !== 3006) bootsId = 3047;
+  } else if (isAp && ctx.enemyHeavyCc) {
+    bootsId = 3111;
+  }
+
+  // 3. Ordered Core Route (OP.GG live first, strictly banning support items outside UTILITY & mutually exclusive pairs!)
+  let baseCore: number[];
+  if (opgg && opgg.coreItemIds.length > 0) {
+    baseCore = [
+      ...opgg.coreItemIds,
+      ...opgg.fourthItemIds,
+      ...opgg.fifthItemIds,
+    ].filter((id) => isSupport || !SUPPORT_ONLY_IDS.has(id));
+  } else if (isSupport) {
+    if (ENCHANTER_SET.has(key)) {
+      baseCore = [3107, 3190, 3222, 4643];
+    } else if (isAp) {
+      baseCore = [3116, 3165, 3157, 3137];
+    } else {
+      baseCore = [3190, 3109, 3050, 3075];
+    }
+  } else if (meta && meta.coreItems.length > 0) {
+    baseCore = meta.coreItems.filter((id) => !SUPPORT_ONLY_IDS.has(id));
+  } else if (isPureTank) {
+    baseCore = [3084, 3075, 3065, 6665, 3143];
+  } else if (isAp) {
+    baseCore = [6655, 3157, 3137, 3135];
+  } else if (ctx.role === 'BOTTOM') {
+    baseCore = [6676, 3031, 3036, 3072, 3026];
+  } else if (AD_ASSASSIN_SET.has(key)) {
+    baseCore = [3071, 6333, 3156, 3036, 3026];
+  } else {
+    // AD Fighter / Bruiser / Juggernaut
+    baseCore = [3071, 6610, 3053, 6333, 3026];
+  }
+
+  const validCoreCandidates = baseCore.filter((id) => patchService.isValidItemId(id));
+  const coreRouteIds = deduplicateExclusiveItemList(
+    validCoreCandidates,
+    ctx.ownedItemIds ?? [],
+    patchService,
+  ).slice(0, 5);
+
+  // 4. Cheap Early-Back Components (300g - 1300g) derived from 1st core item recipe + tier-1 boots + cheap anti-heal
+  const cheapSet = new Set<number>([1001]);
+  const firstCore = coreRouteIds[0] ? patchService.getItemById(coreRouteIds[0]) : undefined;
+  for (const subIdStr of firstCore?.from ?? []) {
+    const subId = Number.parseInt(subIdStr, 10);
+    if (patchService.isValidItemId(subId)) {
+      cheapSet.add(subId);
+      const subItem = patchService.getItemById(subId);
+      for (const leafStr of subItem?.from ?? []) {
+        const leafId = Number.parseInt(leafStr, 10);
+        if (patchService.isValidItemId(leafId)) cheapSet.add(leafId);
+      }
+    }
+  }
+
+  if (isAp) {
+    cheapSet.add(1052);
+    if (ctx.enemyHasHighHeal) cheapSet.add(3916);
+  } else if (isPureTank || isSupport) {
+    cheapSet.add(1028);
+    cheapSet.add(1029);
+    if (ctx.enemyHasHighHeal) cheapSet.add(3076);
+  } else {
+    cheapSet.add(1036);
+    cheapSet.add(1028);
+    if (ctx.enemyHasHighHeal) cheapSet.add(3123);
+    if (ctx.enemyHeavyAp) cheapSet.add(3155);
+  }
+
+  const cheapBackComponentIds = Array.from(cheapSet)
+    .filter((id) => patchService.isValidItemId(id) && (isSupport || !SUPPORT_ONLY_IDS.has(id)))
+    .sort((a, b) => (patchService.getItemById(a)?.goldTotal ?? 0) - (patchService.getItemById(b)?.goldTotal ?? 0))
+    .slice(0, 6);
+
+  // 5. Situational adaptations
+  const sitSet = new Set<number>();
+  if (isSupport) {
+    sitSet.add(3222);
+    sitSet.add(ctx.enemyHasHighHeal ? 3916 : 4643);
+  } else if (isAp) {
+    sitSet.add(3165);
+    sitSet.add(3157);
+    sitSet.add(3135);
+  } else if (isPureTank) {
+    sitSet.add(3075);
+    sitSet.add(4401);
+    sitSet.add(3143);
+  } else if (ctx.role === 'BOTTOM') {
+    sitSet.add(3033);
+    sitSet.add(3036);
+    sitSet.add(3026);
+  } else {
+    sitSet.add(6609);
+    sitSet.add(3156);
+    sitSet.add(6333);
+    sitSet.add(3742);
+  }
+
+  const situationalIds = deduplicateExclusiveItemList(
+    Array.from(sitSet).filter((id) => patchService.isValidItemId(id) && (isSupport || !SUPPORT_ONLY_IDS.has(id))),
+    [...(ctx.ownedItemIds ?? []), ...coreRouteIds],
+    patchService,
+  ).slice(0, 4);
+
+  return {
+    starterIds,
+    cheapBackComponentIds,
+    bootsId,
+    coreRouteIds,
+    situationalIds,
+  };
+}
+
+/**
+ * Generates patch-16.24.1-verified Perk IDs, 4-Block Shop Item Sets, and Summoner Spells tailored to the exact champion.
+ */
+export function buildChampionRuneAndItemSetup(
+  ctx: ChampSetupContext,
+  patchService: PatchSyncService,
+): GeneratedChampSetup {
+  const key = norm(ctx.championName);
+  const tags = patchService.getChampionTags(ctx.championName);
+  const champLabel = ctx.championName && ctx.championName !== 'Sin elegir' ? ctx.championName : ctx.role;
+  const defShard = ctx.enemyHeavyCc ? 5013 : 5001;
+  const buildPlan = getOrderedChampionBuildPlan(ctx, patchService);
+  const recommendedSpells = recommendSummonerSpells(ctx);
+
+  const blocks: LcuItemSetBlock[] = [
+    {
+      type: '1. Inicio (500g) y Consumibles',
+      items: [
+        ...buildPlan.starterIds.map((id) => ({ id: String(id), count: 1 })),
+        ...(patchService.isValidItemId(2055) ? [{ id: '2055', count: 1 }] : []),
+      ],
+    },
+    {
+      type: '2. Primer Back y Componentes Baratos (300g - 1300g)',
+      items: buildPlan.cheapBackComponentIds.map((id) => ({ id: String(id), count: 1 })),
+    },
+    {
+      type: '3. Ruta Principal en Orden (1 -> 2 -> 3 -> 4)',
+      items: [
+        buildPlan.coreRouteIds[0],
+        buildPlan.bootsId,
+        ...buildPlan.coreRouteIds.slice(1),
+      ]
+        .filter((id): id is number => typeof id === 'number')
+        .map((id) => ({ id: String(id), count: 1 })),
+    },
+    {
+      type: '4. Situacionales contra este Rival',
+      items: buildPlan.situationalIds.map((id) => ({ id: String(id), count: 1 })),
+    },
+  ];
+
+  let archetypeLabel = 'Luchador / Jungla AD (Conquistador)';
+  let runePage: LcuRunePagePayload;
+
+  if (ctx.opggBuild?.runePage && ctx.opggBuild.runePage.selectedPerkIds.length === 9) {
+    archetypeLabel = 'OP.GG Meta Recomendado';
+    runePage = {
+      name: `Copiloto: ${champLabel}`,
+      primaryStyleId: ctx.opggBuild.runePage.primaryStyleId,
+      subStyleId: ctx.opggBuild.runePage.subStyleId,
+      selectedPerkIds: ctx.opggBuild.runePage.selectedPerkIds,
+      current: true,
+    };
+  } else if (ENCHANTER_SET.has(key) || (ctx.role === 'UTILITY' && tags.damageProfile === 'UTILITY' && !tags.isTank)) {
+    archetypeLabel = 'Soporte Encantador (Aery)';
+    runePage = {
+      name: `Copiloto: ${champLabel}`,
+      primaryStyleId: 8200,
+      subStyleId: 8400,
+      selectedPerkIds: [8214, 8226, 8210, 8237, 8473, 8453, 5007, 5008, 5011],
+      current: true,
+    };
+  } else if (ENGAGE_TANK_SET.has(key) || (ctx.role === 'UTILITY' && tags.isTank)) {
+    const subPerk1 = ctx.role === 'UTILITY' ? 8306 : 8304;
+    archetypeLabel = 'Tanque Iniciador (Réplica)';
+    runePage = {
+      name: `Copiloto: ${champLabel}`,
+      primaryStyleId: 8400,
+      subStyleId: 8300,
+      selectedPerkIds: [8439, 8463, 8473, 8242, subPerk1, 8347, 5007, 5010, defShard],
+      current: true,
+    };
+  } else if (GRASP_TANK_SET.has(key) || (tags.isTank && ctx.role === 'TOP')) {
+    archetypeLabel = 'Tanque de Escalado (Agarre)';
+    runePage = {
+      name: `Copiloto: ${champLabel}`,
+      primaryStyleId: 8400,
+      subStyleId: 8300,
+      selectedPerkIds: [8437, 8446, 8444, 8451, 8304, 8345, 5007, 5001, defShard],
+      current: true,
+    };
+  } else if (AD_ASSASSIN_SET.has(key)) {
+    const keystone = ctx.role === 'JUNGLE' ? 8128 : 8112;
+    archetypeLabel = 'Asesino AD (Burst)';
+    runePage = {
+      name: `Copiloto: ${champLabel}`,
+      primaryStyleId: 8100,
+      subStyleId: 8000,
+      selectedPerkIds: [keystone, 8143, 8140, 8105, 9111, 8014, 5008, 5008, 5011],
+      current: true,
+    };
+  } else if (AP_FIGHTER_CONQUEROR_SET.has(key) || AP_ASSASSIN_OR_BURST_JUNGLE_SET.has(key) || tags.damageProfile === 'AP') {
+    if (AP_FIGHTER_CONQUEROR_SET.has(key)) {
+      archetypeLabel = 'Peleador AP (Conquistador)';
+      runePage = {
+        name: `Copiloto: ${champLabel}`,
+        primaryStyleId: 8000,
+        subStyleId: 8400,
+        selectedPerkIds: [8010, 9111, 9105, 8299, 8473, 8451, 5008, 5008, defShard],
+        current: true,
+      };
+    } else if (AP_ASSASSIN_OR_BURST_JUNGLE_SET.has(key)) {
+      archetypeLabel = 'Asesino / Burst AP (Electrocutar)';
+      runePage = {
+        name: `Copiloto: ${champLabel}`,
+        primaryStyleId: 8100,
+        subStyleId: 8200,
+        selectedPerkIds: [8112, 8143, 8140, 8106, 8210, 8236, 5008, 5008, 5011],
+        current: true,
+      };
+    } else {
+      archetypeLabel = 'Mago de Control (Cometa Arcano)';
+      runePage = {
+        name: `Copiloto: ${champLabel}`,
+        primaryStyleId: 8200,
+        subStyleId: 8300,
+        selectedPerkIds: [8229, 8226, 8210, 8237, 8345, 8347, 5008, 5008, 5011],
+        current: true,
+      };
+    }
+  } else if (ctx.role === 'BOTTOM' || LETHAL_TEMPO_SET.has(key) || PTA_OR_FLEET_MARKSMAN_SET.has(key)) {
+    const keystone =
+      key === 'jhin' || key === 'caitlyn'
+        ? 8021
+        : PTA_OR_FLEET_MARKSMAN_SET.has(key)
+          ? 8005
+          : 8008;
+    const isUrgot = key === 'urgot';
+    archetypeLabel = isUrgot ? 'Coloso AD (Ataque Intensificado)' : 'Tirador / DPS (Precisión)';
+    runePage = {
+      name: `Copiloto: ${champLabel}`,
+      primaryStyleId: 8000,
+      subStyleId: isUrgot ? 8400 : 8200,
+      selectedPerkIds: isUrgot
+        ? [8005, 9111, 9104, 8299, 8473, 8451, 5008, 5008, defShard]
+        : [keystone, 9101, 9103, 8014, 8234, 8236, 5005, 5008, 5001],
+      current: true,
+    };
+  } else {
+    runePage = {
+      name: `Copiloto: ${champLabel}`,
+      primaryStyleId: 8000,
+      subStyleId: 8300,
+      selectedPerkIds: [8010, 9111, 9104, 8299, 8304, 8347, 5005, 5008, defShard],
+      current: true,
+    };
+  }
+
+  return {
+    archetypeLabel,
+    runePage,
+    buildPlan,
+    recommendedSpells,
+    itemSet: {
+      title: `LoL Copiloto - ${champLabel}`,
+      blocks,
+    },
+  };
+}

@@ -1,0 +1,308 @@
+import { EventEmitter } from 'node:events';
+import { config } from '../config.js';
+import type { BaseTriggerEvent, JungleDirection, LiveGameData, LiveTrackerContext, RoleOverride, SkillKey } from '../types/lol.js';
+import { localHttpsRequest } from '../utils/localHttps.js';
+
+export class LiveClientMonitorService extends EventEmitter {
+  private timer: NodeJS.Timeout | null = null;
+  private liveConnected = false;
+  private liveData: LiveGameData | null = null;
+  private mockData: LiveGameData | null = null;
+  private pollingInFlight = false;
+
+  private lastWasDead = false;
+  private lastHealth = 0;
+  private lastBaseTriggerAt = 0;
+  private spentSkillHistory: SkillKey[] = [];
+  private prevAbilityRanks: Record<SkillKey, number> = { Q: 0, W: 0, E: 0, R: 0 };
+  private trackedChampion = '';
+  private csAtLastBase = 0;
+  private lastPurchaseGameTimeSec = -999;
+  private prevGold = 0;
+  private prevItemIdsSig = '';
+  private prevWasDeadForReset = false;
+  private manualJungleDirection: JungleDirection = 'AUTO';
+  private manualRoleOverride: RoleOverride = 'AUTO';
+  private trackedProgressChampion = '';
+  private backCount = 0;
+  private prevTrackHealth = 0;
+  private lastCycleResetGameTimeSec = -999;
+
+  start(): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      void this.poll();
+    }, config.livePollMs);
+    void this.poll();
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  isConnected(): boolean {
+    return this.liveConnected;
+  }
+
+  getCurrentData(): LiveGameData | null {
+    return this.mockData ?? this.liveData;
+  }
+
+  getSpentSkillHistory(): SkillKey[] {
+    return [...this.spentSkillHistory];
+  }
+
+  getTrackerContext(): LiveTrackerContext {
+    return {
+      spentSkillHistory: this.getSpentSkillHistory(),
+      csAtLastBase: this.csAtLastBase,
+      lastPurchaseGameTimeSec: this.lastPurchaseGameTimeSec,
+      manualJungleDirection: this.manualJungleDirection,
+      manualRoleOverride: this.manualRoleOverride,
+      backCount: this.backCount,
+    };
+  }
+
+  setJungleDirectionOverride(direction: JungleDirection): void {
+    this.manualJungleDirection = direction;
+    this.emit('dataUpdate', this.getCurrentData());
+  }
+
+  setRoleOverride(role: RoleOverride): void {
+    this.manualRoleOverride = role;
+    this.emit('dataUpdate', this.getCurrentData());
+  }
+
+  private trackLiveProgress(data: LiveGameData | null): void {
+    if (!data) {
+      this.csAtLastBase = 0;
+      this.lastPurchaseGameTimeSec = -999;
+      this.prevGold = 0;
+      this.prevItemIdsSig = '';
+      this.prevWasDeadForReset = false;
+      this.manualJungleDirection = 'AUTO';
+      this.trackedProgressChampion = '';
+      this.backCount = 0;
+      this.prevTrackHealth = 0;
+      this.lastCycleResetGameTimeSec = -999;
+      return;
+    }
+
+    const activeName = data.activePlayer.riotIdGameName || data.activePlayer.summonerName;
+    const me =
+      data.allPlayers.find(
+        (p) => p.riotIdGameName === activeName || p.summonerName === data.activePlayer.summonerName,
+      ) ?? data.allPlayers[0];
+    if (!me) return;
+
+    const champ = me.championName ?? '';
+    const gameTime = data.gameData.gameTime;
+    const currentGold = Math.floor(data.activePlayer.currentGold);
+    const currentCs = me.scores.creepScore;
+    const stats = data.activePlayer.championStats;
+    const maxHealth = Math.max(0, stats?.maxHealth ?? 0);
+    const currentHealth = Math.max(0, stats?.currentHealth ?? 0);
+    const itemSig = me.items
+      .filter((i) => i.slot !== 6)
+      .map((i) => `${i.itemID}x${i.count}`)
+      .sort()
+      .join(',');
+
+    // Reset tracker on new game or champion switch
+    if (champ !== this.trackedProgressChampion || gameTime < 15) {
+      this.trackedProgressChampion = champ;
+      this.csAtLastBase = gameTime > 300 ? Math.max(0, currentCs - (currentCs % 20)) : currentCs;
+      this.lastPurchaseGameTimeSec = -999;
+      this.prevGold = currentGold;
+      this.prevItemIdsSig = itemSig;
+      this.prevWasDeadForReset = Boolean(me.isDead);
+      this.manualJungleDirection = 'AUTO';
+      this.backCount = 0;
+      this.prevTrackHealth = currentHealth;
+      this.lastCycleResetGameTimeSec = -999;
+      return;
+    }
+
+    // Detect shop purchase: items changed and gold dropped meaningfully (including wards/potions >= 50g)
+    const boughtSomething =
+      !me.isDead &&
+      this.prevItemIdsSig !== '' &&
+      itemSig !== this.prevItemIdsSig &&
+      currentGold <= this.prevGold - 50;
+
+    // Detect fountain heal recall while alive (even if player didn't buy an item)
+    const fountainHealed =
+      !me.isDead &&
+      gameTime >= 150 &&
+      maxHealth > 0 &&
+      currentHealth >= maxHealth * 0.97 &&
+      this.prevTrackHealth > 0 &&
+      currentHealth - this.prevTrackHealth >= maxHealth * 0.25 &&
+      gameTime - this.lastCycleResetGameTimeSec >= 45;
+
+    if (boughtSomething) {
+      this.lastPurchaseGameTimeSec = gameTime;
+      this.csAtLastBase = currentCs;
+      this.lastCycleResetGameTimeSec = gameTime;
+      if (gameTime >= 120) this.backCount += 1;
+    } else if (this.prevWasDeadForReset && !me.isDead) {
+      // Respawned from death: start a fresh jungle cycle
+      this.csAtLastBase = currentCs;
+      this.lastCycleResetGameTimeSec = gameTime;
+      if (gameTime >= 120) this.backCount += 1;
+    } else if (fountainHealed) {
+      this.csAtLastBase = currentCs;
+      this.lastCycleResetGameTimeSec = gameTime;
+      this.backCount += 1;
+    } else if (!me.isDead && gameTime >= 240 && currentCs - this.csAtLastBase >= 24) {
+      // Continuous clear without backing (6+ camps): roll over cycle so progress never freezes at 5/5
+      this.csAtLastBase = currentCs - ((currentCs - this.csAtLastBase) % 20);
+      this.lastCycleResetGameTimeSec = gameTime;
+    }
+
+    this.prevGold = currentGold;
+    this.prevItemIdsSig = itemSig;
+    this.prevWasDeadForReset = Boolean(me.isDead);
+    this.prevTrackHealth = currentHealth;
+  }
+
+  private trackSkillHistory(data: LiveGameData | null): void {
+    if (!data) {
+      this.spentSkillHistory = [];
+      this.prevAbilityRanks = { Q: 0, W: 0, E: 0, R: 0 };
+      this.trackedChampion = '';
+      return;
+    }
+
+    const activeName = data.activePlayer.riotIdGameName || data.activePlayer.summonerName;
+    const me =
+      data.allPlayers.find(
+        (p) => p.riotIdGameName === activeName || p.summonerName === data.activePlayer.summonerName,
+      ) ?? data.allPlayers[0];
+    const champ = me?.championName ?? '';
+    const abilities = data.activePlayer.abilities;
+    if (!abilities) return;
+
+    const current: Record<SkillKey, number> = {
+      Q: Math.max(0, abilities.Q?.abilityLevel ?? 0),
+      W: Math.max(0, abilities.W?.abilityLevel ?? 0),
+      E: Math.max(0, abilities.E?.abilityLevel ?? 0),
+      R: Math.max(0, abilities.R?.abilityLevel ?? 0),
+    };
+
+    const prevTotal = this.prevAbilityRanks.Q + this.prevAbilityRanks.W + this.prevAbilityRanks.E + this.prevAbilityRanks.R;
+    const currTotal = current.Q + current.W + current.E + current.R;
+
+    if (champ !== this.trackedChampion || currTotal < prevTotal) {
+      this.trackedChampion = champ;
+      this.spentSkillHistory = [];
+      this.prevAbilityRanks = { Q: 0, W: 0, E: 0, R: 0 };
+    }
+
+    for (const key of ['Q', 'W', 'E', 'R'] as SkillKey[]) {
+      const diff = current[key] - this.prevAbilityRanks[key];
+      if (diff > 0) {
+        for (let i = 0; i < diff; i++) this.spentSkillHistory.push(key);
+      }
+      this.prevAbilityRanks[key] = current[key];
+    }
+  }
+
+  setMockState(data: LiveGameData | null): void {
+    this.mockData = data;
+    this.trackLiveProgress(data);
+    this.trackSkillHistory(data);
+    if (data) {
+      this.lastWasDead = false;
+      this.lastHealth = data.activePlayer.championStats.currentHealth;
+    }
+    this.emit('dataUpdate', this.getCurrentData());
+  }
+
+  private async poll(): Promise<void> {
+    if (this.pollingInFlight) return;
+    this.pollingInFlight = true;
+
+    try {
+      const data = await localHttpsRequest<LiveGameData>({
+        port: 2999,
+        path: '/liveclientdata/allgamedata',
+        method: 'GET',
+        timeoutMs: 1200,
+      });
+
+      const wasConnected = this.liveConnected;
+      this.liveConnected = true;
+      this.liveData = data;
+
+      if (!wasConnected) {
+        this.lastWasDead = false;
+        this.lastHealth = data.activePlayer.championStats.currentHealth;
+        this.emit('connected');
+      }
+
+      if (!this.mockData) {
+        this.trackLiveProgress(data);
+        this.trackSkillHistory(data);
+        this.evaluateBaseOrDeathTrigger(data);
+        this.emit('dataUpdate', data);
+      }
+    } catch {
+      if (this.liveConnected) {
+        this.liveConnected = false;
+        this.liveData = null;
+        this.lastWasDead = false;
+        this.lastHealth = 0;
+        if (!this.mockData) {
+          this.trackLiveProgress(null);
+          this.trackSkillHistory(null);
+        }
+        this.emit('disconnected');
+      }
+    } finally {
+      this.pollingInFlight = false;
+    }
+  }
+
+  evaluateBaseOrDeathTrigger(data: LiveGameData, nowMs = Date.now()): BaseTriggerEvent | null {
+    const activeName = data.activePlayer.riotIdGameName || data.activePlayer.summonerName;
+    const me = data.allPlayers.find(
+      (p) => p.riotIdGameName === activeName || p.summonerName === data.activePlayer.summonerName,
+    );
+
+    const isDead = me?.isDead ?? false;
+    const stats = data.activePlayer.championStats;
+    const maxHealth = Math.max(1, stats.maxHealth);
+    const currentHealth = stats.currentHealth;
+    const currentGold = data.activePlayer.currentGold;
+    const gameTimeSec = data.gameData.gameTime;
+
+    let trigger: BaseTriggerEvent | null = null;
+
+    if (!this.lastWasDead && isDead && gameTimeSec > 60) {
+      trigger = { reason: 'DEATH', currentGold, gameTimeSec };
+    } else if (!isDead && gameTimeSec > 90) {
+      const deltaHp = currentHealth - this.lastHealth;
+      const healthRatio = currentHealth / maxHealth;
+      const healedRapidly = deltaHp / maxHealth >= 0.08 && healthRatio >= 0.96;
+      const cooldownPassed = nowMs - this.lastBaseTriggerAt >= config.baseTriggerCooldownMs;
+
+      if (healedRapidly && currentGold >= 800 && cooldownPassed) {
+        trigger = { reason: 'FOUNTAIN_RECALL', currentGold, gameTimeSec };
+      }
+    }
+
+    this.lastWasDead = isDead;
+    this.lastHealth = currentHealth;
+
+    if (trigger) {
+      this.lastBaseTriggerAt = nowMs;
+      this.emit('baseTrigger', trigger);
+    }
+
+    return trigger;
+  }
+}

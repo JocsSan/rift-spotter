@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/styles.css" />
+    <title>LoL Copiloto IA — Panel PC</title>
+  </head>
+  <body>
+    <main class="app-shell" style="max-width: 720px; padding-top: 28px;">
+      <section class="card" style="text-align: center; padding: 24px;">
+        <div class="brand-title" style="font-size: 24px;">⚔️ LoL Copiloto IA — Enlace Móvil</div>
+        <p class="muted">Escanea este código QR con la cámara de tu teléfono (en el mismo Wi-Fi) para abrir el Copiloto.</p>
+
+        <div style="margin: 20px auto; display: inline-block; padding: 12px; background: #090e1a; border-radius: 14px; border: 1px solid var(--gold);">
+          <img id="qrImg" alt="QR Copiloto Móvil" style="width: 260px; height: 260px; display: block;" />
+        </div>
+
+        <div style="font-size: 16px; font-weight: 700; color: var(--cyan);" id="lanUrl">Cargando URL LAN...</div>
+        <div style="margin-top: 16px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;">
+          <a href="/" class="btn btn-lcu" style="text-decoration: none; width: auto; padding: 10px 18px;">Abrir Vista Móvil aquí</a>
+        </div>
+      </section>
+
+      <section class="card">
+        <div style="font-weight: 800; margin-bottom: 10px;">Estado de Conectores y Motores</div>
+        <div id="pcStatusBadges" class="badges"></div>
+      </section>
+    </main>
+
+    <script>
+      async function loadPcDashboard() {
+        const [qrRes, statusRes] = await Promise.all([fetch('/api/qr'), fetch('/api/status')]);
+        const qr = await qrRes.json();
+        const status = await statusRes.json();
+
+        document.getElementById('qrImg').src = qr.qrDataUrl;
+        document.getElementById('lanUrl').textContent = qr.url;
+
+        const container = document.getElementById('pcStatusBadges');
+        container.innerHTML = '';
+        const list = [
+          { label: `Parche: ${status.patchVersion}`, cls: 'badge-gold' },
+          { label: status.lcuConnected ? 'LCU: Conectado' : 'LCU: Esperando LoL', cls: status.lcuConnected ? 'badge-ok' : '' },
+          { label: status.liveConnected ? 'Live API 2999: Activa' : 'Live API 2999: Inactiva', cls: status.liveConnected ? 'badge-ok' : '' },
+          { label: status.aiProviders?.geminiConfigured ? 'Gemini Flash: Configurado' : 'Gemini: Sin API Key (Usando Ollama/Local)', cls: 'badge-cyan' },
+          { label: `Ollama: ${status.aiProviders?.ollamaUrl}`, cls: '' },
+        ];
+        for (const item of list) {
+          const span = document.createElement('span');
+          span.className = `badge ${item.cls}`;
+          span.textContent = item.label;
+          container.appendChild(span);
+        }
+      }
+      loadPcDashboard();
+      setInterval(loadPcDashboard, 5000);
+    </script>
+  </body>
+</html>

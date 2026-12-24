@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#070B14" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="stylesheet" href="/styles.css?v=32" />
+    <title>LoL Copiloto IA · Modo Reojo</title>
+  </head>
+  <body>
+    <main class="app-shell">
+      <!-- Top Bar with Free Latino Neural Voice Controls -->
+      <header class="card topbar">
+        <div class="brand">
+          <span class="brand-title">⚔️ LoL Copiloto · Modo Reojo</span>
+          <span id="connStatus" class="brand-sub">Conectando con tu PC...</span>
+        </div>
+        <div class="voice-controls">
+          <select id="voiceSelect" class="voice-select" title="Voz neural latina"></select>
+          <button id="voiceToggleBtn" class="btn btn-voice-off" type="button">🔇 Voz: OFF</button>
+        </div>
+      </header>
+
+      <!-- Home / Tier List Dashboard (Shown when NOT in Champ Select or In-Game) -->
+      <section id="idleView" style="display: flex; flex-direction: column; gap: 9px;">
+        <div class="card">
+          <div class="section-header" style="margin-bottom: 6px;">
+            <span class="advice-headline" style="margin-bottom: 0; font-size: 15px;">🏠 Inicio · Tu Pool y Meta</span>
+            <button id="syncHomeBtn" class="btn btn-sm" type="button">↻ Sync</button>
+          </div>
+          <div class="badges" id="idleBadges"></div>
+        </div>
+
+        <div class="home-role-tabs" id="homeRoleTabs">
+          <button type="button" class="home-role-btn active" data-home-role="ALL">Todos</button>
+          <button type="button" class="home-role-btn" data-home-role="TOP">⚔️ Top</button>
+          <button type="button" class="home-role-btn" data-home-role="JUNGLE">🌲 JG</button>
+          <button type="button" class="home-role-btn" data-home-role="MIDDLE">✨ Mid</button>
+          <button type="button" class="home-role-btn" data-home-role="BOTTOM">🏹 ADC</button>
+          <button type="button" class="home-role-btn" data-home-role="UTILITY">🛡️ Sup</button>
+        </div>
+
+        <div class="card" id="homeMyPoolCard">
+          <div class="section-header" style="margin-bottom: 7px;">
+            <span class="section-title">⭐ TUS MEJORES CAMPEONES</span>
+            <span id="homePoolMeta" class="muted" style="font-size: 10px; font-weight: 700;"></span>
+          </div>
+          <div id="homeMyPoolList" class="home-card-list"></div>
+        </div>
+
+        <div class="card" id="homeMetaCard">
+          <div class="section-header" style="margin-bottom: 7px;">
+            <span class="section-title">🔥 TIER LIST DEL META</span>
+            <span id="homeMetaSubtitle" class="muted" style="font-size: 10px; font-weight: 700;"></span>
+          </div>
+          <div id="homeMetaList" class="tier-list"></div>
+        </div>
+      </section>
+
+      <!-- Champ Select View -->
+      <section id="champSelectView" class="hidden" style="display: flex; flex-direction: column; gap: 10px;">
+        <div class="card">
+          <div class="advice-meta">
+            <span id="csPhaseLabel">SELECCIÓN EN VIVO</span>
+            <span id="csRoleLabel" style="color: var(--cyan); font-weight: 800;">ROL: -</span>
+          </div>
+          <div class="role-override-bar" data-role-bar>
+            <span class="role-bar-lbl">🎯 Tu línea:</span>
+            <div class="role-pill-row">
+              <button type="button" class="role-pill active" data-role-override="AUTO">Auto</button>
+              <button type="button" class="role-pill" data-role-override="TOP">TOP</button>
+              <button type="button" class="role-pill" data-role-override="JUNGLE">JG</button>
+              <button type="button" class="role-pill" data-role-override="MIDDLE">MID</button>
+              <button type="button" class="role-pill" data-role-override="BOTTOM">ADC</button>
+              <button type="button" class="role-pill" data-role-override="UTILITY">SUP</button>
+            </div>
+          </div>
+          <div class="cs-hero-row">
+            <img id="csChampImg" alt="Campeón" class="hero-avatar hidden" />
+            <div class="advice-headline" id="csChampLabel" style="margin-bottom: 0;">Esperando selección...</div>
+          </div>
+          <div id="csSkillSummary" class="skill-callout hidden" style="margin-bottom: 8px; font-size: 12px;"></div>
+
+          <div id="autoSetupBanner" class="auto-banner" style="margin-bottom: 10px; flex-wrap: wrap;">
+            <div id="autoSetupText" style="flex: 1; min-width: 180px;">
+              ⚡ <strong>Cero clics:</strong> elige campeón en LoL y se cargan solas Runas, Ruta de Tienda y Hechizos.
+            </div>
+            <div style="display: flex; gap: 5px; flex-shrink: 0;">
+              <button id="toggleAutoSetupBtn" class="btn btn-sm" type="button">Runas: ON</button>
+              <button id="toggleAutoSpellsBtn" class="btn btn-sm" type="button">Hechizos: ON</button>
+              <button id="manualSyncSetupBtn" class="btn btn-sm" type="button" title="Forzar recarga">↻</button>
+            </div>
+          </div>
+
+          <div class="badges" id="csAlerts"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <span class="section-title" id="csSuggestionsTitle">🎯 Picks Recomendados (Tu Cuenta + % Meta)</span>
+          </div>
+          <div id="csSuggestions" class="option-list"></div>
+        </div>
+      </section>
+
+      <!-- In-Game View: Approved Modo Reojo v2.1 -->
+      <section id="inGameView" class="hidden" style="display: flex; flex-direction: column; gap: 9px;">
+        <!-- 0. Compact Hero Header -->
+        <div class="card hero-header">
+          <div class="hero-left">
+            <img id="heroImg" alt="Champ" class="hero-avatar" />
+            <div class="hero-text">
+              <div id="heroTitle" class="hero-title">-</div>
+              <div id="heroSub" class="hero-sub">Min 0:00 · CS 0.0/m</div>
+            </div>
+          </div>
+          <div class="gold-pill" id="statGold">💰 0g</div>
+        </div>
+
+        <div class="role-override-bar in-game" data-role-bar>
+          <span class="role-bar-lbl">🎯 Tu línea:</span>
+          <div class="role-pill-row">
+            <button type="button" class="role-pill active" data-role-override="AUTO">Auto</button>
+            <button type="button" class="role-pill" data-role-override="TOP">TOP</button>
+            <button type="button" class="role-pill" data-role-override="JUNGLE">JG</button>
+            <button type="button" class="role-pill" data-role-override="MIDDLE">MID</button>
+            <button type="button" class="role-pill" data-role-override="BOTTOM">ADC</button>
+            <button type="button" class="role-pill" data-role-override="UTILITY">SUP</button>
+          </div>
+        </div>
+
+        <!-- 1. Visual "PLAN AHORA MISMO" Card + Voice Cue -->
+        <div class="card tempo-card">
+          <div class="tempo-top">
+            <span class="tempo-tag">⚡ PLAN AHORA MISMO</span>
+            <button id="speakCueBtn" class="btn btn-sm btn-listen" type="button" title="Escuchar indicación con voz latina">
+              🔈 Escuchar voz
+            </button>
+          </div>
+          <div id="playstyleStanceBar" class="stance-bar hidden"></div>
+          <div id="visualFlowSteps" class="flow-grid"></div>
+          <div id="visualRouteBox" class="route-box"></div>
+          <div id="visualGoalAndVoice" class="goal-voice-stack"></div>
+        </div>
+
+        <!-- 1.5. Glanceable Gank Risk Indicator (ADC / TOP / MID / SUP) -->
+        <div id="gankRiskCard" class="card gank-risk-card hidden"></div>
+
+        <!-- 2. Red Danger / Counter Strip with Real Enemy Portraits -->
+        <div id="dangerStrip" class="card danger-strip hidden"></div>
+
+        <!-- 3. Classic 4x18 Skill Matrix with Official Icons & Mistake Auto-Correction -->
+        <div class="card">
+          <div class="skill-head">
+            <div class="skill-head-left">
+              <img id="nextSpellImg" alt="Skill" class="next-spell-icon hidden" />
+              <div class="skill-head-text">
+                <div id="skillNowBanner" class="skill-now-title">-</div>
+                <div id="skillMaxSummary" class="skill-max-sub">Max: R &gt; Q &gt; W &gt; E</div>
+              </div>
+            </div>
+            <span id="mistakeBadge" class="mistake-badge hidden">🔄 Ruta auto-corregida</span>
+          </div>
+          <div class="matrix-scroll">
+            <div id="classicSkillMatrix" class="classic-matrix"></div>
+          </div>
+        </div>
+
+        <!-- 4. Buy Now (2-col) + Final Build Roadmap (EARLY ▸ MID ▸ LATE) -->
+        <div class="card buy-build-card">
+          <div class="section-header" style="margin-bottom: 6px;">
+            <span class="section-title">🛒 COMPRAR EN ESTE BACK</span>
+            <span id="liveGoldHint" class="gold-hint"></span>
+          </div>
+          <div id="buyNowGrid" class="buy-now-grid"></div>
+
+          <div class="eml-divider">
+            <div class="section-header" style="margin-bottom: 6px;">
+              <span class="section-title">🏁 RUTA DE BUILD FINAL (EARLY ▸ MID ▸ LATE)</span>
+              <span id="buildNote" class="muted" style="font-size: 10px; font-weight: 700;">6 Ítems</span>
+            </div>
+            <div class="eml-grid">
+              <div class="eml-col">
+                <div class="eml-col-title">EARLY</div>
+                <div id="colEarly" class="eml-col-list"></div>
+              </div>
+              <div class="eml-col">
+                <div class="eml-col-title">MID</div>
+                <div id="colMid" class="eml-col-list"></div>
+              </div>
+              <div class="eml-col">
+                <div class="eml-col-title">LATE</div>
+                <div id="colLate" class="eml-col-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Lane + Tower State Strip (Always Visible In-Game) -->
+      <section id="laneRadarCard" class="card hidden">
+        <div class="threat-bar-wrap" style="margin-bottom: 8px;">
+          <div class="threat-header">
+            <span id="threatAdLabel" style="color: #fb923c;">AD 50%</span>
+            <span id="threatGoldDiff" style="color: var(--muted);">Equipo: 0g</span>
+            <span id="threatApLabel" style="color: #60a5fa;">AP 50%</span>
+          </div>
+          <div class="threat-bar">
+            <div id="threatAdBar" class="threat-ad" style="width: 50%;"></div>
+            <div id="threatApBar" class="threat-ap" style="width: 50%;"></div>
+          </div>
+          <div id="threatBadges" class="badges"></div>
+        </div>
+
+        <div class="section-header" style="margin-bottom: 6px;">
+          <span class="section-title">🏰 ESTADO DE LÍNEAS Y TORRES</span>
+          <span id="towerScoreHint" class="muted" style="font-size: 10px; font-weight: 700;"></span>
+        </div>
+        <div id="laneList" class="lane-list"></div>
+      </section>
+
+      <!-- 6. Compact AI Second-Opinion Card -->
+      <section id="adviceCard" class="card advice-card hidden">
+        <div class="advice-meta">
+          <span id="adviceProviderBadge">🧠 Copiloto IA</span>
+          <button id="refreshAdviceBtn" class="btn btn-sm" type="button" title="Actualizar opinión ahora">🔄 Actualizar</button>
+        </div>
+        <div id="adviceHeadline" class="advice-headline"></div>
+        <div id="adviceSpoken" class="advice-spoken"></div>
+        <div id="adviceOptions" class="option-list"></div>
+      </section>
+
+      <!-- Collapsible Demo Drawer -->
+      <footer class="card">
+        <details class="demo-drawer">
+          <summary>🧪 Herramientas de Prueba / Modo Demo (toca para abrir)</summary>
+          <div class="demo-bar">
+            <button class="btn" type="button" data-demo="jungle_midgame">🌲 Simular Jungla</button>
+            <button class="btn" type="button" data-demo="support_midgame">🛡️ Simular Support</button>
+            <button class="btn" type="button" data-demo="top_earlygame">⚔️ Simular Top (Urgot)</button>
+            <button class="btn" type="button" data-demo="champ_select_demo">📋 Simular Draft</button>
+            <button class="btn" type="button" data-demo="off" style="grid-column: span 2;">⏹️ Volver a Modo Real</button>
+          </div>
+        </details>
+      </footer>
+    </main>
+
+    <script src="/app.js?v=32"></script>
+  </body>
+</html>

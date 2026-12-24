@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { buildChampionRuneAndItemSetup } from '../engine/runeAndBuildBuilder.js';
+import { createCopilotServer } from '../server.js';
+import { AiOrchestratorService } from '../services/aiOrchestrator.js';
+import { LcuConnectorService } from '../services/lcuConnector.js';
+import { LiveClientMonitorService } from '../services/liveClientMonitor.js';
+import { getDemoScenario } from '../services/mockScenarios.js';
+import { OpggMetaService, type OpggChampionBuild } from '../services/opggMetaService.js';
+import { PatchSyncService } from '../services/patchSync.js';
+
+test('Server REST endpoints work end-to-end across demo scenarios including unified autopilot', async () => {
+  const patchService = new PatchSyncService();
+  const aiOrchestrator = new AiOrchestratorService(patchService, {
+    geminiApiKey: '',
+    ollamaUrl: '',
+  });
+
+  const server = createCopilotServer({
+    patchService,
+    aiOrchestrator,
+    port: 0,
+  });
+
+  const port = await server.start(false);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const statusRes = await fetch(`${baseUrl}/api/status`);
+    assert.equal(statusRes.status, 200);
+    const statusData = (await statusRes.json()) as { mode: string; patchVersion: string; autoApplySetup: boolean };
+    assert.equal(statusData.mode, 'IDLE');
+    assert.equal(statusData.autoApplySetup, true);
+
+    const demoRes = await fetch(`${baseUrl}/api/demo/jungle_midgame`, { method: 'POST' });
+    assert.equal(demoRes.status, 200);
+
+    for (const type of ['autopilot', 'build', 'macro', 'objective']) {
+      const advRes = await fetch(`${baseUrl}/api/advice/${type}`, { method: 'POST' });
+      assert.equal(advRes.status, 200);
+      const adv = (await advRes.json()) as { type: string; headline: string; options: unknown[] };
+      assert.equal(adv.type, type);
+      assert.ok(adv.headline.length > 3);
+      assert.ok(adv.options.length >= 1);
+    }
+
+    const flipRes = await fetch(`${baseUrl}/api/tactics/jungle-direction`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ direction: 'BOT_TO_TOP' }),
+    });
+    assert.equal(flipRes.status, 200);
+    const flipData = (await flipRes.json()) as {
+      ok: boolean;
+      state: { mathSnapshot: { tacticalPlan: { jungleDirection: string } } };
+    };
+    assert.equal(flipData.ok, true);
+    assert.equal(flipData.state.mathSnapshot.tacticalPlan.jungleDirection, 'BOT_TO_TOP');
+
+    const supRes = await fetch(`${baseUrl}/api/demo/support_midgame`, { method: 'POST' });
+    assert.equal(supRes.status, 200);
+    const supAdviceRes = await fetch(`${baseUrl}/api/advice/autopilot`, { method: 'POST' });
+    assert.equal(supAdviceRes.status, 200);
+    const supAdvice = (await supAdviceRes.json()) as { role: string };
+    assert.equal(supAdvice.role, 'UTILITY');
+
+    const csRes = await fetch(`${baseUrl}/api/demo/champ_select_demo`, { method: 'POST' });
+    assert.equal(csRes.status, 200);
+    const applyRes = await fetch(`${baseUrl}/api/lcu/apply-setup`, { method: 'POST' });
+    assert.equal(applyRes.status, 200);
+    const applyData = (await applyRes.json()) as { ok: boolean };
+    assert.equal(applyData.ok, true);
+
+    const topRes = await fetch(`${baseUrl}/api/demo/top_earlygame`, { method: 'POST' });
+    assert.equal(topRes.status, 200);
+    const topData = (await topRes.json()) as { state: { mathSnapshot: { myRole: string; skillPlan: { adaptedFromMistake?: boolean } } } };
+    assert.equal(topData.state.mathSnapshot.myRole, 'TOP');
+    assert.equal(topData.state.mathSnapshot.skillPlan.adaptedFromMistake, true);
+
+    const voicesRes = await fetch(`${baseUrl}/api/tts/voices`);
+    assert.equal(voicesRes.status, 200);
+    const voicesData = (await voicesRes.json()) as { defaultVoice: string; voices: Array<{ id: string }> };
+    assert.equal(voicesData.defaultVoice, 'es-MX-JorgeNeural');
+    assert.ok(voicesData.voices.some((v) => v.id === 'es-MX-JorgeNeural'));
+
+    const homeRes = await fetch(`${baseUrl}/api/home`);
+    assert.equal(homeRes.status, 200);
+    const homeData = (await homeRes.json()) as { patchVersion: string; metaTierList: { JUNGLE: unknown[] } };
+    assert.ok(homeData.patchVersion.length > 0);
+    assert.ok(homeData.metaTierList.JUNGLE.length > 0);
+
+    const staticRes = await fetch(`${baseUrl}/app.js`);
+    assert.equal(staticRes.status, 200);
+    assert.match(staticRes.headers.get('cache-control') || '', /no-store/i);
+
+    const offRes = await fetch(`${baseUrl}/api/demo/off`, { method: 'POST' });
+    assert.equal(offRes.status, 200);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('LcuConnectorService.applyRunePage recovers from 400 Max pages reached by reusing an editable page', async () => {
+  const patchService = new PatchSyncService();
+  const calls: string[] = [];
+  let maxPagesReached = true;
+
+  const lcu = new LcuConnectorService(patchService, {
+    forceConnected: true,
+    customRequester: async <T>(path: string, method = 'GET'): Promise<T> => {
+      calls.push(`${method} ${path}`);
+
+      if (method === 'GET' && path === '/lol-perks/v1/pages') {
+        return [
+          { id: 50, name: 'Precision Preset', isEditable: false, isDeletable: false, current: false },
+          { id: 101, name: 'Mi Pagina Vieja 1', isEditable: true, isDeletable: true, current: false },
+          { id: 102, name: 'Mi Pagina Activa 2', isEditable: true, isDeletable: true, current: true },
+        ] as T;
+      }
+
+      if (method === 'POST' && path === '/lol-perks/v1/pages') {
+        if (maxPagesReached) {
+          throw new Error('Local HTTPS POST /lol-perks/v1/pages failed with status 400: {"message":"Max pages reached"}');
+        }
+        return { id: 103 } as T;
+      }
+
+      // Simulate LCU rejecting PUT so it tests the full DELETE + POST recovery path too
+      if (method === 'PUT' && path.startsWith('/lol-perks/v1/pages/')) {
+        throw new Error('PUT not supported, use DELETE+POST');
+      }
+
+      if (method === 'DELETE' && path === '/lol-perks/v1/pages/102') {
+        maxPagesReached = false;
+        return undefined as T;
+      }
+
+      if (method === 'PUT' && path === '/lol-perks/v1/currentpage') {
+        return undefined as T;
+      }
+
+      throw new Error(`Unexpected LCU call: ${method} ${path}`);
+    },
+  });
+
+  const setup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Viego',
+      role: 'JUNGLE',
+      enemyHasHighHeal: true,
+      enemyHeavyCc: true,
+      enemyHeavyAp: false,
+      enemyHeavyAd: true,
+    },
+    patchService,
+  );
+
+  const res = await lcu.applyRunePage(setup.runePage);
+  assert.equal(res.ok, true);
+  assert.ok(calls.includes('DELETE /lol-perks/v1/pages/102'), 'Should reuse editable page 102, never preset page 50');
+  assert.ok(calls.includes('PUT /lol-perks/v1/currentpage'));
+});
+
+test('LcuConnectorService.mapSession infers JUNGLE from Smite and detects hovered champion from actions', () => {
+  const patchService = new PatchSyncService();
+  const lcu = new LcuConnectorService(patchService);
+
+  const vChamp = patchService.getChampionTags('Viego');
+  assert.equal(vChamp.name, 'Viego');
+
+  const mapped = lcu.mapSession({
+    localPlayerCellId: 2,
+    myTeam: [
+      { cellId: 2, championId: 0, assignedPosition: '', spell1Id: 4, spell2Id: 11 }, // Smite = 11, empty role
+    ],
+    actions: [
+      [{ actorCellId: 2, championId: 1000, type: 'pick', completed: false, isInProgress: true }], // 1000 = Viego in fallback
+    ],
+    timer: { phase: 'BAN_PICK' },
+  });
+
+  assert.equal(mapped.localAssignedPosition, 'JUNGLE');
+  assert.equal(mapped.localChampionName, 'Viego');
+  assert.equal(mapped.localChampionLocked, false);
+});
+
+test('buildChampionRuneAndItemSetup generates distinct patch-valid rune trees per champion archetype', () => {
+  const patchService = new PatchSyncService();
+
+  const ahri = buildChampionRuneAndItemSetup(
+    { championName: 'Ahri', role: 'MIDDLE', enemyHasHighHeal: false, enemyHeavyCc: false, enemyHeavyAp: false, enemyHeavyAd: false },
+    patchService,
+  );
+  const lulu = buildChampionRuneAndItemSetup(
+    { championName: 'Lulu', role: 'UTILITY', enemyHasHighHeal: false, enemyHeavyCc: false, enemyHeavyAp: false, enemyHeavyAd: false },
+    patchService,
+  );
+  const thresh = buildChampionRuneAndItemSetup(
+    { championName: 'Thresh', role: 'UTILITY', enemyHasHighHeal: false, enemyHeavyCc: true, enemyHeavyAp: false, enemyHeavyAd: false },
+    patchService,
+  );
+  const khazix = buildChampionRuneAndItemSetup(
+    { championName: "Kha'Zix", role: 'JUNGLE', enemyHasHighHeal: false, enemyHeavyCc: false, enemyHeavyAp: false, enemyHeavyAd: false },
+    patchService,
+  );
+
+  assert.equal(ahri.runePage.primaryStyleId, 8200); // Sorcery (Comet)
+  assert.equal(lulu.runePage.selectedPerkIds[0], 8214); // Summon Aery
+  assert.equal(thresh.runePage.selectedPerkIds[0], 8439); // Aftershock
+  assert.equal(khazix.runePage.primaryStyleId, 8100); // Domination
+});
+
+test('computeState does not enter an infinite microtask loop when OP.GG build resolves from cache under autopilot', async () => {
+  const patchService = new PatchSyncService();
+  patchService.syncPatch = async () => ({ version: patchService.getPatchVersion(), source: 'fallback' });
+
+  const aiOrchestrator = new AiOrchestratorService(patchService, {
+    geminiApiKey: '',
+    ollamaUrl: '',
+  });
+
+  const lcuConnector = new LcuConnectorService(patchService);
+  lcuConnector.start = () => {};
+  lcuConnector.stop = () => {};
+
+  const liveMonitor = new LiveClientMonitorService();
+  liveMonitor.start = () => {};
+  liveMonitor.stop = () => {};
+
+  const opggService = new OpggMetaService();
+  opggService.loadCachedLaneMeta = async () => false;
+  opggService.syncLaneMeta = async () => false;
+
+  const loadedKeys = new Set<string>();
+  const callCounts = new Map<string, number>();
+  const fakeBuild = (championName: string, role: OpggChampionBuild['role']): OpggChampionBuild => ({
+    championName,
+    role,
+    source: 'opgg',
+    fetchedAt: new Date().toISOString(),
+    starterIds: [1101],
+    bootsId: 3047,
+    coreItemIds: [6672, 6676, 6673],
+    fourthItemIds: [3053],
+    fifthItemIds: [3026],
+    runePage: null,
+    skillOrder: ['Q', 'E', 'W', 'Q', 'Q', 'R'],
+    summonerSpellIds: [4, 11],
+    weakCounters: [],
+  });
+
+  opggService.hasChampionBuild = (championName, role) =>
+    loadedKeys.has(`${championName.toLowerCase()}_${role}`);
+  opggService.getChampionBuild = (championName, role) => {
+    const key = `${championName.toLowerCase()}_${role}`;
+    if (loadedKeys.has(key)) return fakeBuild(championName, role);
+    void opggService.ensureChampionBuildLoaded(championName, role);
+    return null;
+  };
+  opggService.ensureChampionBuildLoaded = async (championName, role) => {
+    const key = `${championName.toLowerCase()}_${role}`;
+    callCounts.set(key, (callCounts.get(key) ?? 0) + 1);
+    if (loadedKeys.has(key)) return fakeBuild(championName, role);
+    loadedKeys.add(key);
+    return fakeBuild(championName, role);
+  };
+
+  const server = createCopilotServer({
+    patchService,
+    aiOrchestrator,
+    lcuConnector,
+    liveMonitor,
+    opggService,
+    port: 0,
+  });
+
+  const port = await server.start(true);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const demo1 = await fetch(`${baseUrl}/api/demo/jungle_midgame`, { method: 'POST' });
+    assert.equal(demo1.status, 200);
+    await new Promise((r) => setTimeout(r, 100));
+
+    const demo2 = await fetch(`${baseUrl}/api/demo/champ_select_demo`, { method: 'POST' });
+    assert.equal(demo2.status, 200);
+    await new Promise((r) => setTimeout(r, 100));
+
+    for (const [key, count] of callCounts.entries()) {
+      assert.ok(count <= 1, `Expected at most 1 OP.GG build fetch for ${key}, got ${count}`);
+    }
+    const statusRes = await fetch(`${baseUrl}/api/status`);
+    assert.equal(statusRes.status, 200);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('POST /api/settings/role overrides champ select role, carries into live game, and resets on demo off', async () => {
+  const patchService = new PatchSyncService();
+  const aiOrchestrator = new AiOrchestratorService(patchService, {
+    geminiApiKey: '',
+    ollamaUrl: '',
+  });
+  const server = createCopilotServer({
+    patchService,
+    aiOrchestrator,
+    port: 0,
+  });
+
+  const port = await server.start(false);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const csDemo = await fetch(`${baseUrl}/api/demo/champ_select_demo`, { method: 'POST' });
+    assert.equal(csDemo.status, 200);
+
+    const roleRes = await fetch(`${baseUrl}/api/settings/role`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'TOP' }),
+    });
+    assert.equal(roleRes.status, 200);
+    const roleData = (await roleRes.json()) as {
+      ok: boolean;
+      role: string;
+      state: {
+        manualRoleOverride: string;
+        champSelect: { localAssignedPosition: string };
+        draftRecommendation: { suggestedChampions: Array<{ name: string }> };
+      };
+    };
+    assert.equal(roleData.ok, true);
+    assert.equal(roleData.state.manualRoleOverride, 'TOP');
+    assert.equal(roleData.state.champSelect.localAssignedPosition, 'TOP');
+    assert.ok(roleData.state.draftRecommendation.suggestedChampions.length >= 4);
+
+    // Carry role override into a live game snapshot
+    const liveDemo = getDemoScenario('jungle_midgame').liveData;
+    assert.ok(liveDemo);
+    server.liveMonitor.setMockState(liveDemo);
+    server.lcuConnector.setMockChampSelect(null);
+    const carriedState = server.computeState();
+    assert.equal(carriedState.manualRoleOverride, 'TOP');
+    assert.equal(carriedState.mathSnapshot?.myRole, 'TOP');
+
+    // Reset on demo off
+    const offRes = await fetch(`${baseUrl}/api/demo/off`, { method: 'POST' });
+    assert.equal(offRes.status, 200);
+    const offData = (await offRes.json()) as { state: { manualRoleOverride: string } };
+    assert.equal(offData.state.manualRoleOverride, 'AUTO');
+  } finally {
+    await server.stop();
+  }
+});

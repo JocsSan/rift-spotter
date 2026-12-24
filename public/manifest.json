@@ -1,0 +1,9 @@
+{
+  "name": "LoL Copiloto IA",
+  "short_name": "LoL Copiloto",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090E1A",
+  "theme_color": "#090E1A",
+  "orientation": "portrait"
+}

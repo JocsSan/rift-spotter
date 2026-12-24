@@ -1,0 +1,76 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: lol-copiloto-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: lol-copiloto-ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_LIVE_MODEL: ${OLLAMA_LIVE_MODEL:-qwen2.5:3b}
+      OLLAMA_POSTGAME_MODEL: ${OLLAMA_POSTGAME_MODEL:-qwen2.5:7b}
+      PULL_POSTGAME_MODEL: ${PULL_POSTGAME_MODEL:-false}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "Descargando modelo en vivo: $${OLLAMA_LIVE_MODEL}"
+        ollama pull "$${OLLAMA_LIVE_MODEL}"
+        if [ "$${PULL_POSTGAME_MODEL}" = "true" ]; then
+          echo "Descargando modelo post-partida: $${OLLAMA_POSTGAME_MODEL}"
+          ollama pull "$${OLLAMA_POSTGAME_MODEL}"
+        fi
+        echo "Modelos Ollama listos."
+
+  lol-copiloto:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lol-copiloto:latest
+    container_name: lol-copiloto-app
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PORT: "3000"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_PRIMARY_MODEL: ${GEMINI_PRIMARY_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL:-gemini-flash-latest}
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_LIVE_MODEL: ${OLLAMA_LIVE_MODEL:-qwen2.5:3b}
+      OLLAMA_POSTGAME_MODEL: ${OLLAMA_POSTGAME_MODEL:-qwen2.5:7b}
+      RIOT_API_KEY: ${RIOT_API_KEY:-}
+      LOL_LANG: ${LOL_LANG:-es_MX}
+      LOL_HOST: ${LOL_HOST:-host.docker.internal}
+      LOL_LOCKFILE_PATH: /lol/lockfile
+      LOL_LCU_PROXY_PORT: ${LOL_LCU_PROXY_PORT:-2998}
+      PUBLIC_HOST: ${PUBLIC_HOST:-}
+      PUBLIC_PORT: ${PORT:-3000}
+    volumes:
+      - copiloto_data:/app/data
+      - ${LOL_INSTALL_DIR:-./docker/lol-placeholder}:/lol:ro
+
+volumes:
+  ollama_models:
+  copiloto_data:
