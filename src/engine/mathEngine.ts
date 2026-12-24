@@ -11,12 +11,15 @@ import {
 import type {
   AdviceType,
   AllyGankWindow,
+  BanRecommendationEntry,
+  BaronBuffState,
   BuildAlternativeOption,
   BuildRouteStep,
   CandidateItem,
   CopilotAdviceOption,
   CopilotAdviceResponse,
   DangerAlertCard,
+  DraftFactorBreakdown,
   DraftRecommendation,
   DraftSuggestionEntry,
   EnemyThreatEntry,
@@ -33,6 +36,9 @@ import type {
   LiveItem,
   LivePlayer,
   LiveTrackerContext,
+  LobbyScoutEntry,
+  MatchupLevelPlan,
+  ObjectiveTimerEntry,
   PlaystyleStance,
   Role,
   SkillKey,
@@ -51,6 +57,13 @@ import { buildSkillOrderPlan } from './skillOrderBuilder.js';
 
 const ROLES_ORDER: Role[] = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
 const JUNGLE_STARTER_IDS = new Set([1101, 1102, 1103]);
+const CONSUMABLE_OR_TRINKET_IDS = new Set([2003, 2031, 2055, 2138, 2139, 2140, 3340, 3363, 3364]);
+
+function getRealEquipmentItems(items: LivePlayer['items']): LivePlayer['items'] {
+  return items.filter(
+    (i) => i.slot !== 6 && !i.consumable && !CONSUMABLE_OR_TRINKET_IDS.has(i.itemID),
+  );
+}
 const SUPPORT_STARTER_IDS = new Set([3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877]);
 const SUPPORT_FINAL_EVOLUTION_IDS = new Set([3869, 3870, 3871, 3876, 3877]);
 const BURST_ASSASSIN_CHAMPS = new Set([
@@ -437,7 +450,9 @@ function getPlayerItemGold(player: LivePlayer, patchService: PatchSyncService): 
   for (const item of player.items) {
     if (item.slot === 6) continue;
     const patchItem = patchService.getItemById(item.itemID);
-    const unitCost = item.price > 0 ? item.price : patchItem?.goldTotal ?? 0;
+    // Riot's Live Client API `item.price` is the combine/recipe cost, NOT the total item cost.
+    // Always prefer Data Dragon's `goldTotal` when available.
+    const unitCost = patchItem && patchItem.goldTotal > 0 ? patchItem.goldTotal : item.price > 0 ? item.price : 0;
     sum += unitCost * Math.max(1, item.count);
   }
   return sum;
@@ -883,20 +898,58 @@ export function computeBuildRoute(
       (id !== SERPENTS_FANG_ID || Boolean(threatAnalysis.needsAntiShield) || ownedIds.has(SERPENTS_FANG_ID)),
   );
 
+  const compReasonById = new Map<number, string>();
+
+  const topAdNames = threatAnalysis.enemies
+    .filter((e) => e.damageProfile === 'AD')
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+  const topApNames = threatAnalysis.enemies
+    .filter((e) => e.damageProfile === 'AP')
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+  const tankNames = threatAnalysis.enemies
+    .filter((e) => e.isTank)
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+
+  const antiHealWhy = threatAnalysis.antiHealReason || 'Alta curación en el equipo rival.';
+  const antiShieldWhy = threatAnalysis.antiShieldReason || 'Escudos fuertes en el equipo rival.';
+  const antiAdWhy = topAdNames
+    ? `${threatAnalysis.adThreatPct}% daño físico rival (${topAdNames}).`
+    : `${threatAnalysis.adThreatPct}% daño físico en el equipo rival.`;
+  const antiApWhy = topApNames
+    ? `${threatAnalysis.apThreatPct}% daño mágico rival (${topApNames}).`
+    : `${threatAnalysis.apThreatPct}% daño mágico en el equipo rival.`;
+  const antiArmorWhy = tankNames
+    ? `Rivales acumulando Armadura (${tankNames}).`
+    : '2 o más rivales acumulando Armadura.';
+  const antiMrWhy = tankNames
+    ? `Rivales acumulando Resist. Mágica (${tankNames}).`
+    : '2 o más rivales acumulando Resist. Mágica.';
+
   if (threatAnalysis.needsAntiShield && plannedCorePool.includes(SERPENTS_FANG_ID)) {
     dynamicTagById.set(SERPENTS_FANG_ID, '🛡️ ANTI-ESCUDOS');
+    compReasonById.set(SERPENTS_FANG_ID, antiShieldWhy);
   }
   const injectReactiveItem = (
     itemId: number,
     tagLabel: string,
+    reason: string,
     preferSlot: number,
     opts?: { allowFamilySwap?: boolean },
   ) => {
-    if (!patchService.isValidItemId(itemId)) return;
-    if (!isSupport && SUPPORT_ONLY_IDS.has(itemId)) return;
-    if (plannedCorePool.includes(itemId)) {
+    const existingIdx = plannedCorePool.indexOf(itemId);
+    if (existingIdx !== -1 && existingIdx < targetCoreCount) {
       dynamicTagById.set(itemId, tagLabel);
+      compReasonById.set(itemId, reason);
       return;
+    }
+    if (existingIdx >= targetCoreCount) {
+      plannedCorePool.splice(existingIdx, 1);
     }
     // never conflict with items the player ALREADY owns in inventory
     if (hasMutualExclusivityConflict(itemId, ownedIds, patchService, { allowMultipleTearInPlan: true })) return;
@@ -909,26 +962,29 @@ export function computeBuildRoute(
       if (opts?.allowFamilySwap) {
         plannedCorePool[familyConflictIdx] = itemId;
         dynamicTagById.set(itemId, tagLabel);
+        compReasonById.set(itemId, reason);
       }
       return;
     }
 
-    const existingWithoutSlot = plannedCorePool.filter((_, idx) => idx !== preferSlot);
+    const existingWithoutSlot = plannedCorePool.slice(0, targetCoreCount).filter((_, idx) => idx !== preferSlot);
     if (hasMutualExclusivityConflict(itemId, existingWithoutSlot, patchService, { allowMultipleTearInPlan: true })) {
       return;
     }
     // Never overwrite an item the player already owns!
-    const targetIdx = plannedCorePool.findIndex((id, idx) => idx >= preferSlot && !ownedIds.has(id));
+    const targetIdx = plannedCorePool.findIndex((id, idx) => idx >= preferSlot && idx < targetCoreCount && !ownedIds.has(id));
     if (targetIdx !== -1) {
       plannedCorePool[targetIdx] = itemId;
     } else if (plannedCorePool.length < targetCoreCount) {
       plannedCorePool.push(itemId);
     }
     dynamicTagById.set(itemId, tagLabel);
+    compReasonById.set(itemId, reason);
   };
 
-  // Truly dynamic threat-reactive adaptation on unowned slots
-  if (threatAnalysis.needsAntiHeal && !plannedCorePool.some((id) => patchService.getItemById(id)?.isAntiHeal)) {
+  // Truly dynamic threat-reactive adaptation on the actual visible core slots
+  const topFive = () => plannedCorePool.slice(0, targetCoreCount);
+  if (threatAnalysis.needsAntiHeal && !topFive().some((id) => patchService.getItemById(id)?.isAntiHeal)) {
     let antiHealId: number;
     let tag = '🩸 ANTI-CURA';
     let allowFamilySwap = false;
@@ -944,22 +1000,51 @@ export function computeBuildRoute(
     } else {
       antiHealId = 6609;
     }
-    injectReactiveItem(antiHealId, tag, 2, { allowFamilySwap });
+    injectReactiveItem(antiHealId, tag, antiHealWhy, 2, { allowFamilySwap });
   }
-  if (!isSupport && threatAnalysis.apThreatPct >= 56 && !plannedCorePool.some((id) => patchService.getItemById(id)?.isMagicResist)) {
+  if (!isSupport && threatAnalysis.apThreatPct >= 56 && !topFive().some((id) => patchService.getItemById(id)?.isMagicResist)) {
     const mrId = isTank ? 4401 : isAp ? 3102 : hasMutualExclusivityConflict(3156, ownedIds, patchService) ? 3139 : 3156;
-    injectReactiveItem(mrId, '🛡️ ANTI-AP', 2);
+    injectReactiveItem(mrId, '🛡️ ANTI-AP', antiApWhy, 2);
   }
-  if (!isSupport && threatAnalysis.adThreatPct >= 62 && !plannedCorePool.some((id) => patchService.getItemById(id)?.isArmor)) {
+  if (!isSupport && threatAnalysis.adThreatPct >= 62 && !topFive().some((id) => patchService.getItemById(id)?.isArmor)) {
     const armorId = isTank ? 3075 : isAp ? 3157 : 6333;
-    injectReactiveItem(armorId, '🛡️ ANTI-AD', 2);
+    injectReactiveItem(armorId, '🛡️ ANTI-AD', antiAdWhy, 2);
   }
-  if (!isSupport && threatAnalysis.needsArmorPen && !isAp && !plannedCorePool.some((id) => patchService.getItemById(id)?.isArmorPen)) {
+  if (
+    !isSupport &&
+    !isTank &&
+    threatAnalysis.needsArmorPen &&
+    !isAp &&
+    !topFive().some((id) => patchService.getItemById(id)?.isArmorPen)
+  ) {
     const penId = isCritBuild ? 3036 : 3071;
-    injectReactiveItem(penId, '🗡️ ANTI-TANQUE', 3);
+    injectReactiveItem(penId, '🗡️ ANTI-TANQUE', antiArmorWhy, 3);
   }
-  if (!isSupport && threatAnalysis.needsMagicPen && isAp && !plannedCorePool.some((id) => patchService.getItemById(id)?.isMagicPen)) {
-    injectReactiveItem(3135, '🔮 PEN. MÁGICA', 3);
+  if (!isSupport && !isTank && threatAnalysis.needsMagicPen && isAp && !topFive().some((id) => patchService.getItemById(id)?.isMagicPen)) {
+    injectReactiveItem(3135, '🔮 PEN. MÁGICA', antiMrWhy, 3);
+  }
+
+  // Also tag core items already in the build when they directly counter this match's composition
+  for (const id of plannedCorePool) {
+    if (dynamicTagById.has(id)) continue;
+    const item = patchService.getItemById(id);
+    if (!item) continue;
+    if (threatAnalysis.needsAntiHeal && item.isAntiHeal) {
+      dynamicTagById.set(id, '🩸 ANTI-CURA');
+      compReasonById.set(id, antiHealWhy);
+    } else if (!isSupport && threatAnalysis.needsArmorPen && !isAp && item.isArmorPen) {
+      dynamicTagById.set(id, '🗡️ ANTI-TANQUE');
+      compReasonById.set(id, antiArmorWhy);
+    } else if (!isSupport && threatAnalysis.needsMagicPen && isAp && item.isMagicPen) {
+      dynamicTagById.set(id, '🔮 PEN. MÁGICA');
+      compReasonById.set(id, antiMrWhy);
+    } else if (!isSupport && threatAnalysis.apThreatPct >= 52 && item.isMagicResist) {
+      dynamicTagById.set(id, '🛡️ ANTI-AP');
+      compReasonById.set(id, antiApWhy);
+    } else if (!isSupport && threatAnalysis.adThreatPct >= 58 && item.isArmor) {
+      dynamicTagById.set(id, '🛡️ ANTI-AD');
+      compReasonById.set(id, antiAdWhy);
+    }
   }
 
   let dedupedCore = deduplicateExclusiveItemList(plannedCorePool, [], patchService);
@@ -980,6 +1065,7 @@ export function computeBuildRoute(
     itemId: number;
     customOwned?: boolean;
     dynamicTag?: string;
+    compReason?: string;
     statusNote?: string;
     isQuestEvolution?: boolean;
     skipAsCurrentTarget?: boolean;
@@ -992,7 +1078,7 @@ export function computeBuildRoute(
       customOwned:
         ownedIds.has(plan.starterIds[0]) ||
         Boolean(ownedSupportQuestItem) ||
-        mainSlotItems.length > 0 ||
+        getOwnedBuildItems(me, patchService).some((i) => !i.consumable && !CONSUMABLE_OR_TRINKET_IDS.has(i.itemID)) ||
         liveData.gameData.gameTime > 150,
     });
   }
@@ -1003,6 +1089,9 @@ export function computeBuildRoute(
       : !hasUpgradedBoots && effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 62
         ? '🛡️ ANTI-AD'
         : undefined;
+  if (bootsDynamicTag) {
+    compReasonById.set(effectiveBootsId, bootsDynamicTag === '🛡️ ANTI-AP' ? antiApWhy : antiAdWhy);
+  }
 
   if (isSupport) {
     const isBehindOrDying = me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills;
@@ -1145,6 +1234,7 @@ export function computeBuildRoute(
       owned,
       isCurrentTarget,
       ...(st.dynamicTag ? { dynamicTag: st.dynamicTag } : {}),
+      ...(compReasonById.has(item.id) ? { isCompAdapted: true, compReason: compReasonById.get(item.id) } : {}),
       ...(st.statusNote ? { statusNote: st.statusNote } : {}),
       ...(st.isQuestEvolution ? { isQuestEvolution: true } : {}),
     });
@@ -1165,6 +1255,10 @@ export function computeCandidateItems(
   const myTags = patchService.getChampionTags(me.championName);
   const currentGold = Math.floor(liveData.activePlayer.currentGold);
   const mainSlots = getMainInventoryItems(me, patchService);
+  // Real equipment = build items only (no quest/trinket slots, no potions/wards/consumables)
+  const realEquipment = getOwnedBuildItems(me, patchService).filter(
+    (i) => !i.consumable && !CONSUMABLE_OR_TRINKET_IDS.has(i.itemID),
+  );
   const nonTrinket = getOwnedBuildItems(me, patchService);
   const ownedIds = new Set(nonTrinket.map((i) => i.itemID));
   const ownedCounts = new Map<number, number>();
@@ -1249,7 +1343,7 @@ export function computeCandidateItems(
   };
 
   // 1. Level-1 Fountain Start (500g empty inventory): suggest exact Starter + Health Potion!
-  if (mainSlots.length === 0 && liveData.gameData.gameTime < 150) {
+  if (realEquipment.length === 0 && liveData.gameData.gameTime < 150) {
     const plan = getOrderedChampionBuildPlan(
       {
         championName: me.championName,
@@ -1264,9 +1358,11 @@ export function computeCandidateItems(
       patchService,
     );
     if (plan.starterIds[0]) {
-      pushCandidate(plan.starterIds[0], 'Compra Inicial (Nivel 1)', 120, { allowDuplicateCheckBypass: true });
+      pushCandidate(plan.starterIds[0], 'Compra Inicial (Nivel 1)', 140, { allowDuplicateCheckBypass: true });
     }
-    pushCandidate(2003, 'Consumible Inicial (50g)', 95, { isComponent: true, allowDuplicateCheckBypass: true });
+    if (!ownedIds.has(2003)) {
+      pushCandidate(2003, 'Consumible Inicial (50g)', 105, { isComponent: true, allowDuplicateCheckBypass: true });
+    }
   }
 
   // 1b. Support Quest Evolution Ready (3867 Bounty of Worlds -> Free 0g pick!) or Missed World Atlas (3865)
@@ -1467,36 +1563,58 @@ export function computeTowerState(liveData: LiveGameData): TowerStateSummary {
   let totalAllyDown = 0;
   let totalEnemyDown = 0;
 
+  const seenTurretKeys = new Set<string>();
+  const latestNexusKillByKey = new Map<string, { team: 'ORDER' | 'CHAOS'; eventTime: number }>();
+
   for (const ev of liveData.events?.Events ?? []) {
     if (ev.EventName !== 'TurretKilled' || !ev.TurretKilled) continue;
     const raw = ev.TurretKilled;
-    const turretTeam: 'ORDER' | 'CHAOS' | null = raw.includes('_T1_')
-      ? 'ORDER'
-      : raw.includes('_T2_')
-        ? 'CHAOS'
-        : null;
+    const turretTeam: 'ORDER' | 'CHAOS' | null =
+      raw.includes('_T1_') || raw.includes('_TOrder_') || raw.includes('_T100_')
+        ? 'ORDER'
+        : raw.includes('_T2_') || raw.includes('_TChaos_') || raw.includes('_T200_')
+          ? 'CHAOS'
+          : null;
     if (!turretTeam) continue;
+
+    const isNexusTurret = /_C_0[12]_|_P[45]_|Nexus/i.test(raw);
+    if (isNexusTurret) {
+      latestNexusKillByKey.set(raw, { team: turretTeam, eventTime: ev.EventTime });
+      continue;
+    }
+
+    if (seenTurretKeys.has(raw)) continue;
+    seenTurretKeys.add(raw);
 
     const isAllyTurret = turretTeam === myTeam;
     if (isAllyTurret) totalAllyDown += 1;
     else totalEnemyDown += 1;
 
-    const lane: 'TOP' | 'MIDDLE' | 'BOTTOM' | null = raw.includes('_L_')
-      ? 'TOP'
-      : raw.includes('_C_')
-        ? 'MIDDLE'
-        : raw.includes('_R_')
-          ? 'BOTTOM'
-          : null;
+    const lane: 'TOP' | 'MIDDLE' | 'BOTTOM' | null =
+      raw.includes('_L_') || raw.includes('_L0_')
+        ? 'TOP'
+        : raw.includes('_C_') || raw.includes('_L1_')
+          ? 'MIDDLE'
+          : raw.includes('_R_') || raw.includes('_L2_')
+            ? 'BOTTOM'
+            : null;
     if (!lane) continue;
 
-    const isOuterT1 = raw.includes('_03_') || raw.includes('Outer');
+    const isOuterT1 = raw.includes('_03_') || raw.includes('_P3_') || raw.includes('Outer');
     if (isAllyTurret) {
       byLane[lane].allyDown += 1;
       if (isOuterT1) byLane[lane].allyT1Alive = false;
     } else {
       byLane[lane].enemyDown += 1;
       if (isOuterT1) byLane[lane].enemyT1Alive = false;
+    }
+  }
+
+  // Count Nexus turrets currently down (they respawn after 180s in modern LoL)
+  for (const { team, eventTime } of latestNexusKillByKey.values()) {
+    if (gameTimeSec - Math.floor(eventTime) < 180) {
+      if (team === myTeam) totalAllyDown += 1;
+      else totalEnemyDown += 1;
     }
   }
 
@@ -1935,12 +2053,16 @@ export function computeGlanceableTacticalPlan(params: {
   } = params;
 
   const mainSlots = getMainInventoryItems(me, patchService);
+  // Real equipment = build items only (no quest/trinket slots, no potions/wards/consumables)
+  const realEquipment = getOwnedBuildItems(me, patchService).filter(
+    (i) => !i.consumable && !CONSUMABLE_OR_TRINKET_IDS.has(i.itemID),
+  );
   const nonTrinket = getOwnedBuildItems(me, patchService);
   const fullBuild = isPlayerFullBuild(me, patchService);
   const hasAntiHeal = nonTrinket.some((i) => patchService.getItemById(i.itemID)?.isAntiHeal);
   const affordablePrimary = candidateItems.find((c) => c.canAffordNow);
   const canFinishCore = Boolean(!fullBuild && affordablePrimary && !affordablePrimary.isComponent && affordablePrimary.goldTotal >= 900);
-  const lvl1Start = mainSlots.length === 0 && currentGold >= 450 && gameTimeSec < 120;
+  const lvl1Start = realEquipment.length === 0 && currentGold >= 450 && gameTimeSec < 120;
   const urgentAntiHealBack = !fullBuild && threatAnalysis.needsAntiHeal && !hasAntiHeal && currentGold >= 800;
 
   const lastPurchaseSec = tracker?.lastPurchaseGameTimeSec ?? -999;
@@ -2004,94 +2126,160 @@ export function computeGlanceableTacticalPlan(params: {
           ? '👾 HERALDO / DRAGÓN'
           : '👑 BARÓN / ALMA');
 
-  const myLaneKeyForStance = myRole === 'TOP' || myRole === 'MIDDLE' || myRole === 'BOTTOM' ? myRole : 'BOTTOM';
-  const allyT1AliveForStance = towerState.byLane[myLaneKeyForStance].allyT1Alive;
-  const myLaneDeltaForStance = laneDeltas.find((l) => l.role === myRole);
-  const myKdaLead = me.scores.kills - me.scores.deaths;
+  // --- Postura (AGRESIVO / CONTROLADO / PASIVO) basada en mi rival directo de línea (cualquier rol) ---
+  const myLaneKeyForStance = myRole === 'TOP' || myRole === 'MIDDLE' || myRole === 'BOTTOM' ? myRole : null;
+  const myLaneTowerForStance = myLaneKeyForStance ? towerState.byLane[myLaneKeyForStance] : null;
+  const rivalDelta = laneDeltas.find((l) => l.role === myRole) ?? null;
+  const rivalPlayer = rivalDelta
+    ? (liveData?.allPlayers.find((p) => p.team !== me.team && p.championName === rivalDelta.enemyChampion) ?? null)
+    : null;
+  const rivalThreat = rivalDelta
+    ? (threatAnalysis.enemies.find((e) => e.championName === rivalDelta.enemyChampion) ?? null)
+    : null;
+  const enemyNameForStance = rivalDelta?.enemyChampion ?? 'tu rival';
 
-  const computePlaystyleStance = (): PlaystyleStance => {
-    if (myRole === 'JUNGLE') {
-      const kdaNet = me.scores.kills + me.scores.assists * 0.5 - me.scores.deaths;
-      if (kdaNet >= 2 || (bestLane && bestLane.gankSetupScore >= 75 && !dangerLane)) {
-        return {
-          mode: 'AGGRESSIVE',
-          badge: '🔥 PRESIÓN / INVADE',
-          headline: 'Impón ritmo en río y líneas ganadoras',
-          reason: bestLane && bestLane.gankSetupScore >= 75
-            ? `Tienes ventaja y buen setup en ${bestLane.role} (${bestLane.gankSetupScore}%) → presiona objetivos e invade.`
-            : 'Vas por delante → busca escaramuzas con prioridad de línea.',
-        };
-      }
-      if (me.scores.deaths >= me.scores.kills + 2 || (dangerLane && (!bestLane || bestLane.gankSetupScore < 60))) {
-        return {
-          mode: 'PASSIVE',
-          badge: '🛡️ FARMEO SEGURO',
-          headline: 'Evita peleas forzadas y escala con CS',
-          reason: dangerLane
-            ? `El rival lleva peligro en ${dangerLane.enemyChampion} → limpia tu lado seguro y cede peleas malas.`
-            : 'Vas atrás en muertes → asegura campamentos y contragankea con ventaja.',
-        };
-      }
-      return {
-        mode: 'BALANCED',
-        badge: '⚖️ TEMPO / OBJETIVOS',
-        headline: 'Alterna campamentos con ventanas claras',
-        reason: 'Partida pareja → limpia eficiente y cobra gank u objetivo cuando haya prioridad.',
-      };
-    }
+  const kdaNetOf = (p: { scores: { kills: number; deaths: number; assists: number } }): number =>
+    p.scores.kills + 0.25 * p.scores.assists - p.scores.deaths;
+  const clampStance = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
-    if (
-      gankRisk?.level === 'HIGH' ||
-      myLaneDeltaForStance?.status === 'DANGER_1V2' ||
-      myLaneDeltaForStance?.status === 'LOSING' ||
-      (!allyT1AliveForStance && myLaneDeltaForStance?.status !== 'WINNING')
-    ) {
-      const reason =
-        gankRisk?.level === 'HIGH'
-          ? `Riesgo de gank ALTO (${gankRisk.scorePct}%) — no cruces mitad de línea, farmea bajo torre.`
-          : myLaneDeltaForStance?.status === 'DANGER_1V2'
-            ? `Rival muy fuerte (${myLaneDeltaForStance.enemyChampion}) — no pelees solo, espera ayuda.`
-            : myLaneDeltaForStance?.status === 'LOSING'
-              ? `Vas atrás en línea (${myLaneDeltaForStance.levelDiff} niv / ${myLaneDeltaForStance.goldDiffItems}g) — juega corto y espera a tu jungla.`
-              : 'Tu torre T1 cayó — no cruces el río sin visión ni aliados.';
-      return {
-        mode: 'PASSIVE',
-        badge: '🛡️ JUEGA PASIVO',
-        headline: 'Farm seguro y respeta la ventaja rival',
-        reason,
-      };
-    }
-
-    if (
-      myLaneDeltaForStance?.status === 'WINNING' ||
-      (myKdaLead >= 2 && teamGoldDiff >= 0) ||
-      Boolean(gankRisk?.enemyJunglerDead)
-    ) {
-      const reason = gankRisk?.enemyJunglerDead
-        ? `Jungla rival muerto (${gankRisk.enemyJunglerName ?? 'JG'}) → castiga, busca trades y presiona placas.`
-        : 'Sacas ventaja en línea y jungla rival sin presión alta → busca trades, empuja y saca placas.';
-      return {
-        mode: 'AGGRESSIVE',
-        badge: '🔥 JUEGA AGRESIVO',
-        headline: 'Castiga al rival y convierte tu ventaja',
-        reason,
-      };
-    }
-
-    return {
-      mode: 'BALANCED',
-      badge: '⚖️ JUEGA CONTROLADO',
-      headline: 'Trades cortos y control de oleada',
-      reason: 'Línea pareja → prioriza farm, pokea cuando el rival gaste cooldowns y mantén visión.',
-    };
+  type StanceFactor = { value: number; text: string };
+  const stanceFactors: StanceFactor[] = [];
+  let stanceScore = 0;
+  const addStanceFactor = (value: number, text: string): void => {
+    if (Math.abs(value) < 0.2) return;
+    stanceScore += value;
+    stanceFactors.push({ value, text });
   };
 
-  const playstyleStance = computePlaystyleStance();
+  if (rivalDelta) {
+    addStanceFactor(
+      clampStance(rivalDelta.goldDiffItems / 1000, -3, 3),
+      `${rivalDelta.goldDiffItems >= 0 ? '+' : ''}${rivalDelta.goldDiffItems}g en ítems vs ${enemyNameForStance}`,
+    );
+    addStanceFactor(
+      clampStance(rivalDelta.levelDiff * 0.75, -2, 2),
+      `${rivalDelta.levelDiff >= 0 ? '+' : ''}${rivalDelta.levelDiff} nivel(es) vs ${enemyNameForStance}`,
+    );
+    if (rivalPlayer) {
+      const kdaEdge = clampStance((kdaNetOf(me) - kdaNetOf(rivalPlayer)) * 0.4, -2, 2);
+      addStanceFactor(
+        kdaEdge,
+        `K/D/A ${me.scores.kills}/${me.scores.deaths}/${me.scores.assists} vs ${rivalPlayer.scores.kills}/${rivalPlayer.scores.deaths}/${rivalPlayer.scores.assists} de ${enemyNameForStance}`,
+      );
+    }
+    if (rivalDelta.status === 'DANGER_1V2') {
+      addStanceFactor(-1, `${enemyNameForStance} te supera 1v2 en tu línea`);
+    }
+    if (rivalThreat && rivalThreat.threatWeight >= 5) {
+      addStanceFactor(-0.5, `${enemyNameForStance} es amenaza alta (peso ${rivalThreat.threatWeight.toFixed(1)})`);
+    }
+  }
+
+  if (myLaneTowerForStance) {
+    if (!myLaneTowerForStance.allyT1Alive) addStanceFactor(-1, 'tu torre T1 de línea cayó');
+    if (!myLaneTowerForStance.enemyT1Alive) addStanceFactor(0.75, 'la T1 rival de tu línea cayó');
+  }
+
+  if (gankRisk?.applicable && gankRisk.level === 'HIGH') {
+    addStanceFactor(-2, `riesgo de gank ALTO (${gankRisk.scorePct}%)`);
+  } else if (gankRisk?.applicable && gankRisk.level === 'MEDIUM') {
+    addStanceFactor(-0.5, `riesgo de gank medio (${gankRisk.scorePct}%)`);
+  }
+  if (gankRisk?.enemyJunglerDead) {
+    addStanceFactor(myRole === 'JUNGLE' ? 1 : 0.5, `jungla rival muerta (${gankRisk.enemyJunglerName ?? 'JG'})`);
+  }
+
+  if (teamGoldDiff >= 2000) {
+    addStanceFactor(0.5, `equipo +${Math.round(teamGoldDiff / 1000)}k de oro en objetos`);
+  } else if (teamGoldDiff <= -2000) {
+    addStanceFactor(-0.5, `equipo ${Math.round(teamGoldDiff / 1000)}k de oro en objetos`);
+  }
+
+  const rawStanceMode: PlaystyleStance['mode'] =
+    stanceScore >= 2.5 ? 'AGGRESSIVE' : stanceScore <= -2 ? 'PASSIVE' : 'BALANCED';
+  // Peligro crítico (gank alto o 1v2 en mi línea) baja a PASIVO de inmediato, sin histéresis.
+  const criticalPassive =
+    (gankRisk?.applicable && gankRisk.level === 'HIGH') || rivalDelta?.status === 'DANGER_1V2';
+
+  // Histéresis en tiempo de juego: un cambio de modo debe sostenerse STANCE_HOLD_SEC segundos.
+  const STANCE_HOLD_SEC = 10;
+  const gameTimeNow = liveData?.gameData.gameTime ?? 0;
+  let stanceMode: PlaystyleStance['mode'] = rawStanceMode;
+  if (tracker) {
+    const mem = tracker.stanceMemory;
+    if (!mem || mem.championName !== me.championName || gameTimeNow < mem.lastGameTime) {
+      tracker.stanceMemory = {
+        championName: me.championName,
+        mode: rawStanceMode,
+        candidate: rawStanceMode,
+        candidateSince: gameTimeNow,
+        lastGameTime: gameTimeNow,
+      };
+    } else {
+      mem.lastGameTime = gameTimeNow;
+      if (criticalPassive) {
+        mem.mode = 'PASSIVE';
+        mem.candidate = 'PASSIVE';
+        mem.candidateSince = gameTimeNow;
+      } else if (rawStanceMode === mem.mode) {
+        mem.candidate = rawStanceMode;
+        mem.candidateSince = gameTimeNow;
+      } else {
+        if (mem.candidate !== rawStanceMode) {
+          mem.candidate = rawStanceMode;
+          mem.candidateSince = gameTimeNow;
+        }
+        if (gameTimeNow - mem.candidateSince >= STANCE_HOLD_SEC) {
+          mem.mode = rawStanceMode;
+          mem.candidateSince = gameTimeNow;
+        }
+      }
+    }
+    stanceMode = tracker.stanceMemory?.mode ?? rawStanceMode;
+  } else if (criticalPassive) {
+    stanceMode = 'PASSIVE';
+  }
+
+  // Motivo: solo factores que apoyan el modo mostrado (si no hay, los más fuertes).
+  const dirForMode = stanceMode === 'AGGRESSIVE' ? 1 : stanceMode === 'PASSIVE' ? -1 : 0;
+  const supporting = dirForMode === 0 ? [] : stanceFactors.filter((f) => Math.sign(f.value) === dirForMode);
+  const pool = supporting.length > 0 ? supporting : stanceFactors;
+  const topFactorTexts = [...pool]
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+    .slice(0, 2)
+    .map((f) => f.text);
+  const reasonCore = topFactorTexts.length > 0 ? topFactorTexts.join(' · ') : 'línea pareja y sin amenazas claras';
+  const scoreLabel = `${stanceScore >= 0 ? '+' : ''}${stanceScore.toFixed(1)}`;
+
+  const playstyleStance: PlaystyleStance =
+    stanceMode === 'AGGRESSIVE'
+      ? {
+          mode: 'AGGRESSIVE',
+          badge: '🔥 JUEGA AGRESIVO',
+          headline: `Castiga a ${enemyNameForStance} y convierte tu ventaja`,
+          reason: `${reasonCore} (puntaje ${scoreLabel})`,
+          score: Number(stanceScore.toFixed(2)),
+        }
+      : stanceMode === 'PASSIVE'
+        ? {
+            mode: 'PASSIVE',
+            badge: '🛡️ JUEGA PASIVO',
+            headline: `Farm seguro y respeta a ${enemyNameForStance}`,
+            reason: `${reasonCore} (puntaje ${scoreLabel})`,
+            score: Number(stanceScore.toFixed(2)),
+          }
+        : {
+            mode: 'BALANCED',
+            badge: '⚖️ JUEGA CONTROLADO',
+            headline: `Trades cortos y control de oleada vs ${enemyNameForStance}`,
+            reason: `${reasonCore} (puntaje ${scoreLabel})`,
+            score: Number(stanceScore.toFixed(2)),
+          };
 
   const primaryBuy = affordablePrimary ?? candidateItems[0];
   const step1Buy: TacticalFlowStep = shouldBackNow && primaryBuy
     ? {
-        step: '1. BASE YA',
+        step: lvl1Start ? '1. COMPRA INICIAL' : '1. BASE YA',
         title: shortItemName(primaryBuy.name).toUpperCase(),
         sub: `${primaryBuy.remainingCost}g`,
         tone: 'warn',
@@ -2187,7 +2375,7 @@ export function computeGlanceableTacticalPlan(params: {
 
     const isLateMacro = gameTimeSec >= 1080;
     const backCount = tracker?.backCount ?? 0;
-    const isPostBackHalfClear = !isLateMacro && !recentFight && backCount >= 1 && campsClearedInCycle < 3;
+    const isPostBackHalfClear = !isLateMacro && !recentFight && backCount >= 1 && campsClearedInCycle <= 3;
 
     let halfClearLabel = 'BOTSIDE';
     let halfClearCamps: Array<{ icon: string; name: string }> = [];
@@ -2910,6 +3098,344 @@ export function computeGankRisk(params: {
   };
 }
 
+export function computeObjectiveTimers(liveData: LiveGameData): {
+  objectiveTimers: ObjectiveTimerEntry[];
+  baronBuff: BaronBuffState | null;
+  voiceAlert: string | null;
+} {
+  const gameTime = Math.max(0, Math.floor(liveData.gameData.gameTime));
+  const events = liveData.events?.Events ?? [];
+  const timers: ObjectiveTimerEntry[] = [];
+  let voiceAlert: string | null = null;
+
+  const fmtCountdown = (sec: number): string => {
+    const s = Math.max(0, Math.ceil(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  };
+
+  // 1. Dragon timer (first spawn 5:00 = 300s, respawn 5:00 = 300s)
+  const dragonKills = events.filter((e) => e.EventName === 'DragonKill');
+  const lastDragon = dragonKills[dragonKills.length - 1];
+  const nextDragonAt = lastDragon ? Math.floor(lastDragon.EventTime) + 300 : 300;
+  const dragonRem = nextDragonAt - gameTime;
+  if (dragonRem <= 0) {
+    timers.push({
+      id: 'dragon',
+      label: 'Dragón',
+      icon: '🐉',
+      status: 'UP',
+      remainingSec: 0,
+      formattedTime: 'VIVO',
+      tone: 'warn',
+    });
+  } else {
+    const soon = dragonRem <= 50;
+    timers.push({
+      id: 'dragon',
+      label: 'Dragón',
+      icon: '🐉',
+      status: soon ? 'SPAWNING_SOON' : 'COUNTDOWN',
+      remainingSec: dragonRem,
+      formattedTime: fmtCountdown(dragonRem),
+      tone: soon ? 'warn' : 'primary',
+    });
+    if (dragonRem >= 35 && dragonRem <= 50) {
+      voiceAlert = `Dragón en ${dragonRem} segundos. Busca back para gastar oro y preparar visión.`;
+    }
+  }
+
+  // 2. Top pit: Voidgrubs (6:00) -> Herald (14:00) -> Baron (20:00, respawn 6:00)
+  const baronKills = events.filter((e) => e.EventName === 'BaronKill');
+  const lastBaron = baronKills[baronKills.length - 1];
+  let baronBuff: BaronBuffState | null = null;
+
+  if (lastBaron && gameTime - lastBaron.EventTime < 180) {
+    const buffRem = Math.max(0, Math.floor(180 - (gameTime - lastBaron.EventTime)));
+    const killerPlayer = liveData.allPlayers.find(
+      (p) =>
+        p.summonerName === lastBaron.KillerName ||
+        p.riotIdGameName === lastBaron.KillerName,
+    );
+    const buffTeam: 'ORDER' | 'CHAOS' | 'UNKNOWN' = killerPlayer?.team ?? 'UNKNOWN';
+    const deadAfterBaron = new Set(
+      events
+        .filter((e) => e.EventName === 'ChampionKill' && e.EventTime > lastBaron.EventTime && e.VictimName)
+        .map((e) => e.VictimName!),
+    );
+    const holders =
+      buffTeam !== 'UNKNOWN'
+        ? liveData.allPlayers
+            .filter(
+              (p) =>
+                p.team === buffTeam &&
+                !p.isDead &&
+                !deadAfterBaron.has(p.summonerName) &&
+                (!p.riotIdGameName || !deadAfterBaron.has(p.riotIdGameName)),
+            )
+            .map((p) => p.championName)
+        : [];
+
+    baronBuff = {
+      active: buffRem > 0,
+      remainingSec: buffRem,
+      team: buffTeam,
+      holders,
+    };
+
+    timers.push({
+      id: 'baron_buff',
+      label: 'Buff Barón',
+      icon: '🟣',
+      status: 'ACTIVE_BUFF',
+      remainingSec: buffRem,
+      formattedTime: fmtCountdown(buffRem),
+      detail: holders.length > 0 ? `${holders.length} activos` : undefined,
+      tone: 'warn',
+    });
+  } else if (gameTime >= 1140 || lastBaron) {
+    const nextBaronAt = lastBaron ? Math.floor(lastBaron.EventTime) + 360 : 1200;
+    const baronRem = nextBaronAt - gameTime;
+    if (baronRem <= 0) {
+      timers.push({
+        id: 'baron',
+        label: 'Barón',
+        icon: '🟣',
+        status: 'UP',
+        remainingSec: 0,
+        formattedTime: 'VIVO',
+        tone: 'warn',
+      });
+    } else {
+      const soon = baronRem <= 50;
+      timers.push({
+        id: 'baron',
+        label: 'Barón',
+        icon: '🟣',
+        status: soon ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: baronRem,
+        formattedTime: fmtCountdown(baronRem),
+        tone: soon ? 'warn' : 'primary',
+      });
+      if (!voiceAlert && baronRem >= 35 && baronRem <= 50) {
+        voiceAlert = `Barón en ${baronRem} segundos. Prepara visión en río superior y limpia oleadas.`;
+      }
+    }
+  } else if (gameTime < 840) {
+    const hordeKills = events.filter((e) => e.EventName === 'HordeKill');
+    if (hordeKills.length < 3) {
+      const grubsRem = 360 - gameTime;
+      timers.push({
+        id: 'voidgrubs',
+        label: 'Larvas',
+        icon: '🪲',
+        status: grubsRem <= 0 ? 'UP' : grubsRem <= 50 ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: Math.max(0, grubsRem),
+        formattedTime: grubsRem <= 0 ? 'VIVAS' : fmtCountdown(grubsRem),
+        tone: grubsRem <= 50 ? 'warn' : 'primary',
+      });
+    } else {
+      const heraldRem = 840 - gameTime;
+      timers.push({
+        id: 'herald',
+        label: 'Heraldo',
+        icon: '👁️',
+        status: heraldRem <= 50 ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: Math.max(0, heraldRem),
+        formattedTime: fmtCountdown(heraldRem),
+        tone: heraldRem <= 50 ? 'warn' : 'primary',
+      });
+    }
+  } else {
+    const heraldKilled = events.some((e) => e.EventName === 'HeraldKill');
+    if (!heraldKilled) {
+      timers.push({
+        id: 'herald',
+        label: 'Heraldo',
+        icon: '👁️',
+        status: 'UP',
+        remainingSec: 0,
+        formattedTime: 'VIVO',
+        tone: 'warn',
+      });
+    }
+  }
+
+  // 3. Inhibitor respawns (5:00 = 300s)
+  const inhibKills = events.filter((e) => e.EventName === 'InhibKilled');
+  const latestInhibByKey = new Map<string, number>();
+  for (const ev of inhibKills) {
+    const key = ev.InhibKilled ?? ev.TurretKilled ?? `inhib_${ev.EventID}`;
+    latestInhibByKey.set(key, ev.EventTime);
+  }
+  for (const [key, killTime] of latestInhibByKey.entries()) {
+    const rem = Math.floor(killTime) + 300 - gameTime;
+    if (rem > 0) {
+      const laneTag =
+        key.includes('_L_') || key.includes('_L0_')
+          ? 'Top'
+          : key.includes('_C_') || key.includes('_L1_')
+            ? 'Mid'
+            : key.includes('_R_') || key.includes('_L2_')
+              ? 'Bot'
+              : '';
+      timers.push({
+        id: `inhib_${key}`,
+        label: laneTag ? `Inhib ${laneTag}` : 'Inhibidor',
+        icon: '💎',
+        status: rem <= 45 ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: rem,
+        formattedTime: fmtCountdown(rem),
+        tone: rem <= 45 ? 'warn' : 'ok',
+      });
+    }
+  }
+
+  // 4. Nexus Turret respawns (3:00 = 180s in modern LoL)
+  const nexusTurretKills = events.filter(
+    (e) =>
+      e.EventName === 'TurretKilled' &&
+      typeof e.TurretKilled === 'string' &&
+      /_C_0[12]_|_P[45]_|Nexus/i.test(e.TurretKilled),
+  );
+  const latestNexusByKey = new Map<string, number>();
+  for (const ev of nexusTurretKills) {
+    latestNexusByKey.set(ev.TurretKilled!, ev.EventTime);
+  }
+  for (const [key, killTime] of latestNexusByKey.entries()) {
+    const rem = Math.floor(killTime) + 180 - gameTime;
+    if (rem > 0) {
+      timers.push({
+        id: `nexus_${key}`,
+        label: 'Torre Nexo',
+        icon: '🏰',
+        status: rem <= 30 ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: rem,
+        formattedTime: fmtCountdown(rem),
+        tone: rem <= 30 ? 'warn' : 'ok',
+      });
+    }
+  }
+
+  return { objectiveTimers: timers.slice(0, 5), baronBuff, voiceAlert };
+}
+
+export function computeMatchupLevelPlan(
+  me: LivePlayer,
+  myRole: Role,
+  laneDeltas: LanePowerDelta[],
+  patchService: PatchSyncService,
+  opggBuild?: OpggChampionBuild | null,
+): MatchupLevelPlan | null {
+  const myLane = laneDeltas.find((l) => l.role === myRole);
+  const enemyName = myLane?.enemyChampion;
+  if (!enemyName || enemyName === 'Desconocido') return null;
+
+  const myTags = patchService.getChampionTags(me.championName);
+  const enemyTags = patchService.getChampionTags(enemyName);
+  const weakCounterHit = opggBuild?.weakCounters?.find((w) => normKey(w.championName) === normKey(enemyName));
+
+  let difficulty: MatchupLevelPlan['difficulty'] = 'SKILL';
+  if (weakCounterHit && weakCounterHit.counterWinRatePct >= 52) {
+    difficulty = 'TOUGH';
+  } else if (myTags.scaling === 'EARLY' && enemyTags.scaling === 'LATE') {
+    difficulty = 'FAVORABLE';
+  } else if (myTags.scaling === 'LATE' && enemyTags.scaling === 'EARLY') {
+    difficulty = 'TOUGH';
+  }
+
+  const difficultyBadge =
+    difficulty === 'TOUGH'
+      ? weakCounterHit
+        ? `⚠️ Counter (${weakCounterHit.counterWinRatePct}% WR rival)`
+        : '⚠️ Matchup Difícil'
+      : difficulty === 'FAVORABLE'
+        ? '✅ Ventaja Early'
+        : '⚖️ Matchup de Habilidad';
+
+  const lv1to3 =
+    difficulty === 'TOUGH'
+      ? `Prioriza farmear seguro y mantener la oleada cerca de tu torre; evita trades largos contra ${enemyName}.`
+      : difficulty === 'FAVORABLE'
+        ? `Busca presión de oleada y trades cortos al subir a Nv 2 antes que ${enemyName}.`
+        : `Intercambia solo cuando ${enemyName} gaste su habilidad principal en minions; controla el rebote de oleada.`;
+
+  const lv6Spike =
+    enemyTags.hasHardCC
+      ? `Cuidado al Nv 6: ${enemyName} tiene all-in con CC duro. Guarda movilidad o Flash para su combo.`
+      : myTags.scaling === 'EARLY'
+        ? `Al Nv 6 tienes ventana fuerte de kill o roam; fuerza pelea si tienes ventaja de vida.`
+        : `Al Nv 6 respeta su definitiva y prioriza push limpio para rotar con tu jungla.`;
+
+  const firstItemSpike =
+    myTags.scaling === 'LATE'
+      ? `Tu pico real llega en 1-2 ítems; si sales parejo en CS de línea, escalas mejor que ${enemyName}.`
+      : enemyTags.isTank
+        ? `Con tu 1er ítem prioriza trades sostenidos o penetración; no desperdicies todo tu burst en su armadura.`
+        : `Con 1er ítem completo busca forzar peleas en río/objetivos antes de que ${enemyName} cierre su core.`;
+
+  const keyThreatTip = enemyTags.highHealing
+    ? `🩸 ${enemyName} se cura mucho: contempla Cortacuras (800g) si empatas o vas detrás.`
+    : enemyTags.hasHardCC
+      ? `⛓️ Respeta el CC de ${enemyName}: no sobreextiendas sin visión del jungla rival.`
+      : enemyTags.hasMobility
+        ? `💨 ${enemyName} tiene alta movilidad: guarda tu CC/engage para cuando gaste su dash.`
+        : `🎯 Trackea sus cooldowns clave y castiga cada vez que falle su poke.`;
+
+  return {
+    myChampion: me.championName,
+    enemyChampion: enemyName,
+    enemyIconUrl: patchService.getChampionIconUrl(enemyName),
+    role: myRole,
+    difficulty,
+    difficultyBadge,
+    lv1to3,
+    lv6Spike,
+    firstItemSpike,
+    keyThreatTip,
+  };
+}
+
+export function computeLobbyScouting(
+  liveData: LiveGameData,
+  me: LivePlayer,
+  patchService: PatchSyncService,
+): LobbyScoutEntry[] {
+  const enemies = liveData.allPlayers.filter((p) => p.team !== me.team);
+  return enemies.map((e) => {
+    const role = inferLivePlayerRole(e, patchService);
+    const champTags = patchService.getChampionTags(e.championName);
+    const tags: string[] = [];
+
+    if (e.scores.kills >= 4 && e.scores.kills >= e.scores.deaths + 2) {
+      tags.push(`🔥 Fed (${e.scores.kills}/${e.scores.deaths})`);
+    } else if (e.scores.deaths >= 4 && e.scores.kills <= 1) {
+      tags.push(`❄️ Atrás (${e.scores.kills}/${e.scores.deaths})`);
+    }
+    if (champTags.scaling === 'EARLY') tags.push('⚔️ Agresivo Early');
+    else if (champTags.scaling === 'LATE') tags.push('📈 Escala Late');
+    if (champTags.highHealing) tags.push('🩸 Curación Alta');
+    if (champTags.hasHardCC) tags.push('⛓️ CC Duro');
+    if (champTags.isTank) tags.push('🛡️ Tanque');
+
+    const threatLevel: LobbyScoutEntry['threatLevel'] =
+      e.scores.kills >= 4 && e.scores.kills >= e.scores.deaths + 2
+        ? 'HIGH'
+        : e.scores.kills >= 2 || champTags.hasHardCC
+          ? 'MEDIUM'
+          : 'LOW';
+
+    return {
+      championName: e.championName,
+      role,
+      iconUrl: patchService.getChampionIconUrl(e.championName),
+      threatLevel,
+      tags: tags.slice(0, 3),
+    };
+  });
+}
+
 export function buildGameMathSnapshot(
   liveData: LiveGameData,
   patchService: PatchSyncService,
@@ -2986,6 +3512,9 @@ export function buildGameMathSnapshot(
     towerState,
     patchService,
   });
+  const { objectiveTimers, baronBuff, voiceAlert: objectiveVoiceAlert } = computeObjectiveTimers(liveData);
+  const matchupPlan = computeMatchupLevelPlan(me, myRole, laneDeltas, patchService, opggBuild);
+  const lobbyScouting = computeLobbyScouting(liveData, me, patchService);
   const tacticalPlan = computeGlanceableTacticalPlan({
     me,
     myRole,
@@ -3005,6 +3534,9 @@ export function buildGameMathSnapshot(
     gankRisk,
     teamGoldDiff: Math.round(teamItemGoldAlly - teamItemGoldEnemy),
   });
+  if (objectiveVoiceAlert && !tacticalPlan.shouldBackNow) {
+    tacticalPlan.voiceCue = objectiveVoiceAlert;
+  }
 
   const recentObjectives = (liveData.events?.Events ?? [])
     .filter((ev) => ['DragonKill', 'BaronKill', 'HeraldKill', 'HordeKill', 'TurretKilled'].includes(ev.EventName))
@@ -3037,6 +3569,10 @@ export function buildGameMathSnapshot(
     towerState,
     dangerAlerts,
     gankRisk,
+    objectiveTimers,
+    baronBuff,
+    matchupPlan,
+    lobbyScouting,
     tacticalPlan,
     skillPlan,
     buildRoute,
@@ -3351,6 +3887,9 @@ export function analyzeDraftComposition(
   let apCount = 0;
   let tankCount = 0;
   let hardCcCount = 0;
+  let earlyCount = 0;
+  let midCount = 0;
+  let lateCount = 0;
 
   const unavailableKeys = new Set<string>();
   const bannedNumericIds = new Set<number>([
@@ -3378,7 +3917,23 @@ export function analyzeDraftComposition(
     if (tags.damageProfile === 'AP' || tags.damageProfile === 'HYBRID') apCount++;
     if (tags.isTank) tankCount++;
     if (tags.hasHardCC) hardCcCount++;
+    if (tags.scaling === 'EARLY') earlyCount++;
+    else if (tags.scaling === 'LATE') lateCount++;
+    else midCount++;
   }
+
+  const teamScalingLabel =
+    lateCount >= 2
+      ? 'Escalado Late (juega por 2-3 ítems)'
+      : earlyCount >= 2
+        ? 'Tempo Early (busca snowball y objetivos)'
+        : 'Curva Mid-Game equilibrada';
+  const teamScalingCurve = {
+    early: earlyCount,
+    mid: midCount,
+    late: lateCount,
+    label: teamScalingLabel,
+  };
 
   const alerts: string[] = [];
   if (adCount >= 3 && apCount === 0) {
@@ -3425,37 +3980,71 @@ export function analyzeDraftComposition(
   const teamNeedsTank = tankCount === 0;
   const teamNeedsCc = hardCcCount <= 1;
 
+  const enemyVisibleNames = champSelect.theirTeam
+    .filter((s) => s.championId > 0 && s.championName && s.championName !== 'Sin elegir')
+    .map((s) => s.championName);
+  const enemyVisibleKeySet = new Set(enemyVisibleNames.map((n) => normKey(n)));
+
   const evaluated = candidates.map((meta) => {
     const opggEntry = opggService?.getChampionLaneMeta(meta.name, myRole);
     const metaWr = opggEntry?.winRatePct ?? meta.winrateByRole[myRole] ?? Object.values(meta.winrateByRole)[0] ?? 50.5;
     const personal = playerStats?.getChampionPersonalStats(meta.name);
+    const candBuild = opggService?.getChampionBuild(meta.name, myRole);
 
     let fit = 68;
     const fitReasons: string[] = [];
+    const factors: DraftFactorBreakdown[] = [];
 
     if (teamNeedsAp && (meta.damageProfile === 'AP' || meta.damageProfile === 'HYBRID')) {
       fit += 15;
       fitReasons.push('aporta el daño AP faltante');
+      factors.push({ label: 'Cubre daño AP', deltaPct: 2.0 });
     } else if (adCount >= 3 && meta.damageProfile === 'AD' && !meta.isTank) {
       fit -= 14;
       fitReasons.push('recarga aún más de AD al equipo');
+      factors.push({ label: 'Recarga AD', deltaPct: -2.2 });
     }
 
     if (teamNeedsAd && meta.damageProfile === 'AD') {
       fit += 14;
       fitReasons.push('balancea con daño físico AD');
+      factors.push({ label: 'Balancea AD', deltaPct: 1.8 });
     }
     if (teamNeedsTank && meta.isTank) {
       fit += 14;
       fitReasons.push('cubre la falta de Frontline/Tanque');
+      factors.push({ label: 'Aporta Frontline', deltaPct: 1.9 });
     }
     if (teamNeedsCc && meta.hasHardCC) {
       fit += 8;
       fitReasons.push('añade CC duro');
+      factors.push({ label: 'Aporta CC duro', deltaPct: 1.1 });
     }
     if (enemyTankCount >= 2 && (meta.key === 'urgot' || meta.key === 'mordekaiser' || meta.key === 'viego' || meta.key === 'brand' || meta.key === 'gwen')) {
       fit += 9;
       fitReasons.push('fuerte derritiendo tanques');
+      factors.push({ label: 'Anti-Tanques', deltaPct: 1.4 });
+    }
+
+    // Real OP.GG counter check against visible enemy team
+    for (const wc of candBuild?.weakCounters ?? []) {
+      if (enemyVisibleKeySet.has(normKey(wc.championName))) {
+        const penalty = wc.counterWinRatePct >= 53 ? -3.0 : -2.0;
+        fit -= 12;
+        fitReasons.push(`countereado por ${wc.championName}`);
+        factors.push({ label: `Counter: ${wc.championName}`, deltaPct: penalty });
+        break;
+      }
+    }
+
+    // Scaling balance check
+    const candTags = patchService.getChampionTags(meta.name);
+    if (lateCount === 0 && candTags.scaling === 'LATE') {
+      fit += 5;
+      factors.push({ label: 'Escalado Late', deltaPct: 0.9 });
+    } else if (earlyCount === 0 && candTags.scaling === 'EARLY') {
+      fit += 4;
+      factors.push({ label: 'Presión Early', deltaPct: 0.7 });
     }
 
     fit += Math.round((metaWr - 50) * 4);
@@ -3482,6 +4071,19 @@ export function analyzeDraftComposition(
         (personalWr !== null && recentGames >= 2 ? (personalWr - 50) * 0.25 : 0)
       : 0;
 
+    if (personal && personal.masteryLevel >= 5) {
+      factors.push({ label: `Confort M${personal.masteryLevel}`, deltaPct: 1.4 });
+    }
+    if (personalWr !== null && recentGames >= 3) {
+      const wrDelta = Number((((personalWr - 50) / 10) * 0.8).toFixed(1));
+      if (Math.abs(wrDelta) >= 0.4) {
+        factors.push({ label: `Tu WR (${personalWr}%)`, deltaPct: wrDelta });
+      }
+    }
+
+    const deltaSum = factors.reduce((acc, f) => acc + f.deltaPct, 0);
+    const estimatedWinProbPct = Number(Math.max(42, Math.min(64, metaWr + deltaSum)).toFixed(1));
+
     const isRiskyPersonal =
       playedExperience &&
       ((recentGames >= 2 && personalWr !== null && personalWr < 45) || metaWr < 49.5 || fitScorePct <= 56);
@@ -3491,6 +4093,8 @@ export function analyzeDraftComposition(
       metaWr,
       fitScorePct,
       fitReasons,
+      factors: factors.slice(0, 4),
+      estimatedWinProbPct,
       personal,
       playedExperience,
       personalWr,
@@ -3549,6 +4153,8 @@ export function analyzeDraftComposition(
       badgeText: `⭐ Tu Confort + Meta · ${bestPersonal.metaWr}% WR Parche · ${bestPersonal.fitScorePct}% Sinergia`,
       metaWinratePct: bestPersonal.metaWr,
       fitScorePct: bestPersonal.fitScorePct,
+      estimatedWinProbPct: bestPersonal.estimatedWinProbPct,
+      factorBreakdown: bestPersonal.factors,
       personalSummary: bestPersonal.personalSummary,
       tags: buildPickTags(bestPersonal),
       shortWhy: `Tu opción más segura${whyFit}.`,
@@ -3573,6 +4179,8 @@ export function analyzeDraftComposition(
       badgeText: `🔥 Top Meta (${bestMeta.meta.tier}) · ${bestMeta.metaWr}% WR Parche · ${bestMeta.fitScorePct}% Sinergia`,
       metaWinratePct: bestMeta.metaWr,
       fitScorePct: bestMeta.fitScorePct,
+      estimatedWinProbPct: bestMeta.estimatedWinProbPct,
+      factorBreakdown: bestMeta.factors,
       personalSummary: bestMeta.personalSummary,
       tags: buildPickTags(bestMeta),
       shortWhy: `Mejor WR del parche (${whyFit}).`,
@@ -3678,6 +4286,8 @@ export function analyzeDraftComposition(
       badgeText: `⚠️ Ojo en tu Pool · ${riskyInPool.metaWr}% WR Parche · ${riskyInPool.fitScorePct}% Sinergia`,
       metaWinratePct: riskyInPool.metaWr,
       fitScorePct: riskyInPool.fitScorePct,
+      estimatedWinProbPct: riskyInPool.estimatedWinProbPct,
+      factorBreakdown: riskyInPool.factors,
       personalSummary: riskyInPool.personalSummary,
       tags: buildPickTags(riskyInPool, true),
       shortWhy: `Arriesgado hoy: ${lowPersonalMsg}.`,
@@ -3687,6 +4297,60 @@ export function analyzeDraftComposition(
 
   const opggLocalBuild = opggService?.getChampionBuild(champSelect.localChampionName, myRole) ?? null;
 
+  // Compute Top 3 recommended bans (OP.GG weakCounters of hovered/best personal champ -> high banRate/WR in role)
+  const banCandidates: BanRecommendationEntry[] = [];
+  const addedBanKeys = new Set<string>();
+  const targetForCounters =
+    champSelect.localChampionId > 0 && champSelect.localChampionName !== 'Sin elegir'
+      ? champSelect.localChampionName
+      : bestPersonal?.meta.name ?? bestMeta?.meta.name ?? '';
+  const counterSourceBuild = targetForCounters
+    ? opggService?.getChampionBuild(targetForCounters, myRole) ?? opggLocalBuild
+    : opggLocalBuild;
+
+  for (const counter of counterSourceBuild?.weakCounters ?? []) {
+    const k = normKey(counter.championName);
+    if (unavailableKeys.has(k) || addedBanKeys.has(k)) continue;
+    addedBanKeys.add(k);
+    const laneMeta = opggService?.getChampionLaneMeta(counter.championName, myRole);
+    banCandidates.push({
+      name: counter.championName,
+      iconUrl: patchService.getChampionIconUrl(counter.championName),
+      priority: counter.counterWinRatePct >= 52 ? 'HIGH' : 'MEDIUM',
+      reason: `Counter directo de ${targetForCounters} (${counter.counterWinRatePct}% WR contra ti)`,
+      counterWinRatePct: counter.counterWinRatePct,
+      banRatePct: laneMeta?.banRatePct,
+    });
+  }
+
+  if (banCandidates.length < 3) {
+    const opggRoleList = opggService?.getLaneMeta(myRole) ?? [];
+    const sortedMetaBans =
+      opggRoleList.length > 0
+        ? [...opggRoleList].sort((a, b) => b.banRatePct * 1.5 + b.winRatePct - (a.banRatePct * 1.5 + a.winRatePct))
+        : candidates
+            .map((c) => ({
+              championName: c.name,
+              winRatePct: c.winrateByRole[myRole] ?? 50.5,
+              banRatePct: c.tier === 'S' ? 18 : 8,
+            }))
+            .sort((a, b) => b.banRatePct * 1.5 + b.winRatePct - (a.banRatePct * 1.5 + a.winRatePct));
+
+    for (const entry of sortedMetaBans) {
+      if (banCandidates.length >= 3) break;
+      const k = normKey(entry.championName);
+      if (unavailableKeys.has(k) || addedBanKeys.has(k) || k === normKey(targetForCounters)) continue;
+      addedBanKeys.add(k);
+      banCandidates.push({
+        name: entry.championName,
+        iconUrl: patchService.getChampionIconUrl(entry.championName),
+        priority: entry.winRatePct >= 52 || entry.banRatePct >= 15 ? 'HIGH' : 'MEDIUM',
+        reason: `Amenaza S+ en ${myRole} (${entry.winRatePct}% WR${entry.banRatePct ? ` · ${entry.banRatePct}% Ban` : ''})`,
+        banRatePct: entry.banRatePct,
+      });
+    }
+  }
+  const recommendedBans = banCandidates.slice(0, 3);
   const enemyHasShields =
     champSelect.theirTeam
       .filter((s) => s.championId > 0)
@@ -3700,6 +4364,7 @@ export function analyzeDraftComposition(
       enemyHeavyCc,
       enemyHeavyAp,
       enemyHeavyAd,
+      enemyTankCount,
       enemyHasShields,
       opggBuild: opggLocalBuild,
     },
@@ -3724,6 +4389,8 @@ export function analyzeDraftComposition(
     dataSource: opggLocalBuild ? 'OP.GG en vivo' : opggService?.getSourceLabel() ?? 'Base local',
     archetypeLabel: setup.archetypeLabel,
     alerts,
+    recommendedBans,
+    teamScalingCurve,
     teamDamageBalance: { adCount, apCount, tankCount, hardCcCount },
     suggestedChampions,
     recommendedRunePage: setup.runePage,
@@ -3731,6 +4398,67 @@ export function analyzeDraftComposition(
     skillPlan,
     recommendedItemSet: setup.itemSet,
   };
+}
+
+export interface RolePoolGapReport {
+  role: Role;
+  champions: string[];
+  hasAp: boolean;
+  hasAd: boolean;
+  hasTank: boolean;
+  hasHardCc: boolean;
+  hasLateScaling: boolean;
+  gaps: string[];
+  scorePct: number;
+}
+
+export function analyzeChampionPool(
+  pool: Record<string, string[]>,
+  patchService: PatchSyncService,
+): Record<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY', RolePoolGapReport> {
+  const roles: Array<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY'> = [
+    'TOP',
+    'JUNGLE',
+    'MIDDLE',
+    'BOTTOM',
+    'UTILITY',
+  ];
+  const result = {} as Record<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY', RolePoolGapReport>;
+
+  for (const role of roles) {
+    const champs = (pool[role] ?? []).filter(Boolean);
+    const tagsList = champs.map((c) => patchService.getChampionTags(c));
+    const hasAp = tagsList.some((t) => t.damageProfile === 'AP' || t.damageProfile === 'HYBRID');
+    const hasAd = tagsList.some((t) => t.damageProfile === 'AD' || t.damageProfile === 'HYBRID');
+    const hasTank = tagsList.some((t) => t.isTank);
+    const hasHardCc = tagsList.some((t) => t.hasHardCC);
+    const hasLateScaling = tagsList.some((t) => t.scaling === 'LATE');
+
+    const gaps: string[] = [];
+    if (champs.length < 2) gaps.push('Añade al menos 2-3 campeones para evitar bans/picks robados.');
+    if (!hasAp && role !== 'BOTTOM') gaps.push('Falta un campeón de daño AP para balancear equipos full AD.');
+    if (!hasAd && role !== 'UTILITY') gaps.push('Falta un campeón de daño AD.');
+    if (!hasTank && (role === 'TOP' || role === 'JUNGLE' || role === 'UTILITY')) {
+      gaps.push('Falta un Tanque / Frontline con engage.');
+    }
+    if (!hasHardCc && role !== 'BOTTOM') gaps.push('Falta un pick con CC duro.');
+    if (!hasLateScaling) gaps.push('Sin pick de escalado Late.');
+
+    const scorePct = Math.max(25, Math.min(100, 100 - gaps.length * 16));
+    result[role] = {
+      role,
+      champions: champs,
+      hasAp,
+      hasAd,
+      hasTank,
+      hasHardCc,
+      hasLateScaling,
+      gaps,
+      scorePct,
+    };
+  }
+
+  return result;
 }
 
 export function computeTierFromWr(wr: number, baseTier?: 'S' | 'A' | 'B'): 'S+' | 'S' | 'A' | 'B' {

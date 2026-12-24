@@ -11,12 +11,50 @@ let selectedHomeRole = localStorage.getItem('lol_copiloto_home_role') || 'ALL';
 let lastHomeSummoner = null;
 
 // --- Strict Single-Channel Sequential Audio Queue (NEVER overlaps) ---
-const INTER_CLIP_GAP_MS = 450;
+const INTER_CLIP_GAP_MS = 180;
+const TTS_FETCH_TIMEOUT_MS = 8000;
+const ttsBlobCache = new Map();
+const MAX_TTS_BLOB_CACHE = 80;
 const audioQueue = [];
+let audioEnqueueSeq = 0;
 let isPlayingAudio = false;
 let currentAudioKey = null;
 let currentAudioText = '';
 let playbackSessionId = 0;
+const sharedAudioEl = typeof Audio !== 'undefined' ? new Audio() : null;
+if (sharedAudioEl) {
+  sharedAudioEl.preload = 'auto';
+}
+
+async function fetchTtsBlob(text, voice) {
+  const key = `${voice}|${text}`;
+  const cached = ttsBlobCache.get(key);
+  if (cached) {
+    ttsBlobCache.delete(key);
+    ttsBlobCache.set(key, cached);
+    return cached;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TTS_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice }),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+    const blob = await res.blob();
+    ttsBlobCache.set(key, blob);
+    if (ttsBlobCache.size > MAX_TTS_BLOB_CACHE) {
+      const oldest = ttsBlobCache.keys().next().value;
+      if (oldest) ttsBlobCache.delete(oldest);
+    }
+    return blob;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // --- Persistent Repeating Orders Registry ---
 // key -> { key, sig, text, priority, repeatEveryMs, lastFinishedAt }
@@ -58,15 +96,74 @@ function selectLatinoBrowserVoice() {
   return voices.find((v) => v.lang.toLowerCase().startsWith('es') && !v.lang.toLowerCase().startsWith('es-es')) || null;
 }
 
+/** Lucide icons are swapped in by lucide.createIcons(); call after any dynamic render. */
+function refreshIcons() {
+  try {
+    window.lucide?.createIcons();
+  } catch {
+    // icons are cosmetic
+  }
+}
+
+/** Champion square icon from Data Dragon (used where the server does not send an icon URL). */
+const CHAMP_ICON_ALIAS = {
+  "Vel'Koz": 'Velkoz',
+  "Kog'Maw": 'KogMaw',
+  "Cho'Gath": 'Chogath',
+  "Kha'Zix": 'Khazix',
+  "Rek'Sai": 'RekSai',
+  "Bel'Veth": 'Belveth',
+  Wukong: 'MonkeyKing',
+  'Nunu & Willump': 'Nunu',
+  'Renata Glasc': 'Renata',
+  'Dr. Mundo': 'DrMundo',
+  'Lee Sin': 'LeeSin',
+  'Master Yi': 'MasterYi',
+  'Miss Fortune': 'MissFortune',
+  'Tahm Kench': 'TahmKench',
+  'Twisted Fate': 'TwistedFate',
+  'Xin Zhao': 'XinZhao',
+  'Aurelion Sol': 'AurelionSol',
+  'Jarvan IV': 'JarvanIV',
+};
+function champIconUrl(name) {
+  if (!name) return '';
+  const patch = currentState?.patchVersion || '16.24.1';
+  const alias = CHAMP_ICON_ALIAS[name] || String(name).replace(/[^A-Za-z0-9]/g, '');
+  return `https://ddragon.leagueoflegends.com/cdn/${patch}/img/champion/${alias}.png`;
+}
+
+const ROLE_NAME = { TOP: 'Top', JUNGLE: 'Jungla', MIDDLE: 'Medio', BOTTOM: 'Tirador', UTILITY: 'Soporte' };
+
 function updateVoiceBtnUi() {
   const btn = el('voiceToggleBtn');
-  if (voiceEnabled) {
-    btn.textContent = '🔊 Voz: ON';
-    btn.className = 'btn btn-voice-on';
-  } else {
-    btn.textContent = '🔇 Voz: OFF';
-    btn.className = 'btn btn-voice-off';
-  }
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', String(voiceEnabled));
+  btn.className = `flex h-11 w-14 flex-col items-center justify-center rounded-md text-[11px] font-bold transition-colors duration-150 ease-out ${
+    voiceEnabled ? 'bg-acento text-fondo' : 'bg-panel text-suave'
+  }`;
+  btn.innerHTML = `<i data-lucide="${voiceEnabled ? 'volume-2' : 'volume-x'}" width="18" height="18" aria-hidden="true"></i>Voz ${voiceEnabled ? 'ON' : 'OFF'}`;
+  refreshIcons();
+}
+
+/** Show/hide a top-level screen without fighting Tailwind's display utilities. */
+function setVisible(node, visible) {
+  if (!node) return;
+  node.classList.remove('hidden');
+  node.style.display = visible ? 'flex' : 'none';
+}
+
+function setPhaseTabsActive(activePhase) {
+  document.querySelectorAll('[data-phase-tab]').forEach((btn) => {
+    const on = btn.dataset.phaseTab === activePhase;
+    btn.classList.toggle('border-acento', on);
+    btn.classList.toggle('text-texto', on);
+    btn.classList.toggle('border-transparent', !on);
+    btn.classList.toggle('text-suave', !on);
+    btn.classList.toggle('hover:text-texto', !on);
+    if (on) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
 }
 
 function updateVoiceCueBarUi() {
@@ -150,37 +247,54 @@ function stopCurrentPlayback(clearAllQueued = true) {
 function fallbackBrowserSpeakAsync(text, mySession) {
   return new Promise((resolve) => {
     if (mySession !== playbackSessionId || !('speechSynthesis' in window)) {
-      resolve();
+      resolve(false);
       return;
     }
     let settled = false;
-    const done = () => {
+    const done = (ok) => {
       if (settled) return;
       settled = true;
-      resolve();
+      resolve(ok);
     };
-    const safetyMs = Math.min(18000, Math.max(4000, text.length * 110));
-    const timer = setTimeout(done, safetyMs);
+    const safetyMs = Math.min(20000, Math.max(4500, text.length * 110));
+    const timer = setTimeout(() => done(true), safetyMs);
+    const startSpeak = () => {
+      if (mySession !== playbackSessionId || settled) {
+        clearTimeout(timer);
+        done(false);
+        return;
+      }
+      try {
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'es-MX';
+        utter.rate = 1.06;
+        const voice = selectLatinoBrowserVoice();
+        if (voice) utter.voice = voice;
+        utter.onend = () => {
+          clearTimeout(timer);
+          audioUnlocked = true;
+          done(true);
+        };
+        utter.onerror = () => {
+          clearTimeout(timer);
+          done(false);
+        };
+        window.speechSynthesis.speak(utter);
+      } catch {
+        clearTimeout(timer);
+        done(false);
+      }
+    };
     try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = 'es-MX';
-      utter.rate = 1.06;
-      const voice = selectLatinoBrowserVoice();
-      if (voice) utter.voice = voice;
-      utter.onend = () => {
-        clearTimeout(timer);
-        audioUnlocked = true;
-        done();
-      };
-      utter.onerror = () => {
-        clearTimeout(timer);
-        done();
-      };
-      window.speechSynthesis.speak(utter);
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+        setTimeout(startSpeak, 60);
+      } else {
+        startSpeak();
+      }
     } catch {
       clearTimeout(timer);
-      done();
+      done(false);
     }
   });
 }
@@ -193,7 +307,14 @@ function playBlobAsync(blob, text, mySession) {
     }
     const url = URL.createObjectURL(blob);
     activeAudioUrl = url;
-    const audio = new Audio(url);
+    const audio = sharedAudioEl || new Audio();
+    audio.onended = null;
+    audio.onerror = null;
+    try {
+      audio.pause();
+    } catch {}
+    audio.src = url;
+    audio.currentTime = 0;
     currentAudio = audio;
     let settled = false;
 
@@ -209,7 +330,7 @@ function playBlobAsync(blob, text, mySession) {
       }
     };
 
-    const safetyMs = Math.min(18000, Math.max(4000, text.length * 110));
+    const safetyMs = Math.min(22000, Math.max(4500, text.length * 110));
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -281,19 +402,13 @@ async function processAudioQueue() {
     let finishedNormally = false;
     try {
       try {
-        const res = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: item.text, voice: selectedVoiceId }),
-        });
-
-        if (mySession !== playbackSessionId) return;
-        if (typeof item.isValid === 'function' && !item.isValid()) {
-          continue;
+        // Prefetch next clip in queue in background so transitions are seamless
+        const nextItem = audioQueue[0];
+        if (nextItem?.text) {
+          void fetchTtsBlob(nextItem.text, selectedVoiceId).catch(() => {});
         }
 
-        if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
-        const blob = await res.blob();
+        const blob = await fetchTtsBlob(item.text, selectedVoiceId);
 
         if (mySession !== playbackSessionId) return;
         if (typeof item.isValid === 'function' && !item.isValid()) {
@@ -307,8 +422,8 @@ async function processAudioQueue() {
         if (typeof item.isValid === 'function' && !item.isValid()) {
           continue;
         }
-        await fallbackBrowserSpeakAsync(item.text, mySession);
-        finishedNormally = true;
+        const ok = await fallbackBrowserSpeakAsync(item.text, mySession);
+        finishedNormally = Boolean(ok);
       }
 
       if (mySession !== playbackSessionId) return;
@@ -342,7 +457,7 @@ function enqueueAudio({ key, text, priority = 50, interrupt = false, isValid = n
     // Remove duplicate entry if already queued
     const dupIdx = audioQueue.findIndex((q) => q.key === key);
     if (dupIdx !== -1) audioQueue.splice(dupIdx, 1);
-    audioQueue.unshift({ key, text, priority: 1000, isValid });
+    audioQueue.unshift({ key, text, priority: 1000, seq: ++audioEnqueueSeq, isValid });
     void processAudioQueue();
     return;
   }
@@ -357,8 +472,8 @@ function enqueueAudio({ key, text, priority = 50, interrupt = false, isValid = n
     return;
   }
 
-  audioQueue.push({ key, text, priority, isValid });
-  audioQueue.sort((a, b) => b.priority - a.priority);
+  audioQueue.push({ key, text, priority, seq: ++audioEnqueueSeq, isValid });
+  audioQueue.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
   updateVoiceCueBarUi();
   void processAudioQueue();
 }
@@ -594,16 +709,29 @@ async function requestWakeLock() {
   }
 }
 
-document.addEventListener(
-  'pointerdown',
-  () => {
-    void requestWakeLock();
-    if (voiceEnabled && !audioUnlocked && !isPlayingAudio && lastSpokenText) {
-      enqueueAudio({ key: 'unlock', text: lastSpokenText, priority: 40 });
+document.addEventListener('pointerdown', () => {
+  void requestWakeLock();
+  if (!audioUnlocked && sharedAudioEl) {
+    try {
+      sharedAudioEl.muted = true;
+      const p = sharedAudioEl.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          sharedAudioEl.pause();
+          sharedAudioEl.muted = false;
+          audioUnlocked = true;
+        }).catch(() => {
+          sharedAudioEl.muted = false;
+        });
+      }
+    } catch {
+      sharedAudioEl.muted = false;
     }
-  },
-  { once: true },
-);
+  }
+  if (voiceEnabled && !audioUnlocked && !isPlayingAudio && lastSpokenText) {
+    enqueueAudio({ key: 'unlock', text: lastSpokenText, priority: 40 });
+  }
+});
 
 updateVoiceBtnUi();
 void loadVoicesList();
@@ -652,7 +780,13 @@ const ROLE_SPOKEN_LABELS = {
 function updateRoleOverrideUi(activeRole) {
   const effective = activeRole || 'AUTO';
   document.querySelectorAll('[data-role-override]').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-role-override') === effective);
+    const on = btn.getAttribute('data-role-override') === effective;
+    btn.classList.toggle('bg-texto', on);
+    btn.classList.toggle('text-fondo', on);
+    btn.classList.toggle('font-bold', on);
+    btn.classList.toggle('text-suave', !on);
+    btn.classList.toggle('hover:text-texto', !on);
+    btn.setAttribute('aria-checked', String(on));
   });
 }
 
@@ -917,7 +1051,8 @@ function renderClassicSkillMatrix(skillPlan) {
   if (!skillPlan) return;
   const spells = skillPlan.spells || [];
   const spellMap = Object.fromEntries(spells.map((s) => [s.key, s]));
-  const nextMeta = spellMap[skillPlan.recommendNowKey];
+  const key = skillPlan.recommendNowKey || 'Q';
+  const nextMeta = spellMap[key];
 
   const nextImg = el('nextSpellImg');
   if (nextMeta?.iconUrl) {
@@ -927,33 +1062,34 @@ function renderClassicSkillMatrix(skillPlan) {
     nextImg.classList.add('hidden');
   }
 
-  const titleEl = el('skillNowBanner');
-  titleEl.className = `skill-now-title ${skillPlan.unspentPoints > 0 ? 'upgrade-now' : ''}`;
-  titleEl.textContent = skillPlan.recommendNowText;
-
-  el('skillMaxSummary').textContent = `Max: ${skillPlan.maxOrder.join(' ▸ ')}`;
+  el('skillNowBanner').innerHTML =
+    skillPlan.unspentPoints > 0
+      ? `Sube tu <span class="text-acento">${key}</span> ahora`
+      : skillPlan.recommendNowText || `Próxima: ${key}`;
+  el('skillMaxSummary').textContent = `Max: ${(skillPlan.maxOrder || []).join(' ▸ ')}`;
   el('mistakeBadge').classList.toggle('hidden', !skillPlan.adaptedFromMistake);
 
   const plan18 = skillPlan.levels1to18 || [];
+  const cellClass = (step) => {
+    if (String(step.status).includes('DONE')) return 'bg-suave';
+    if (step.status === 'NEXT' || step.status === 'CURRENT') return 'bg-acento';
+    return 'border border-suave';
+  };
   el('classicSkillMatrix').innerHTML = ['Q', 'W', 'E', 'R']
     .map((k) => {
-      const sp = spellMap[k];
-      const iconHtml = sp?.iconUrl
-        ? `<img src="${sp.iconUrl}" alt="${k}" class="matrix-spell-img" />`
-        : `<span class="matrix-spell-img" style="display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;">${k}</span>`;
+      const name = spellMap[k]?.name || '';
       const cells = plan18
-        .map((step) => {
-          if (step.key !== k) return `<div class="matrix-cell off">${step.level}</div>`;
-          const text = step.status === 'MISTAKE_DONE' ? `${step.level}!` : `${step.level}`;
-          return `<div class="matrix-cell ${step.status}">${text}</div>`;
-        })
+        .map((step) =>
+          step.key !== k
+            ? '<span class="h-6 rounded-[3px] bg-panel"></span>'
+            : `<span class="h-6 rounded-[3px] ${cellClass(step)}" title="Nivel ${step.level}"></span>`,
+        )
         .join('');
       return `
-        <div class="matrix-row">
-          <div class="matrix-label">${iconHtml}<span class="matrix-spell-key">${k}</span></div>
-          ${cells}
-        </div>
-      `;
+        <div class="flex items-center gap-2">
+          <span class="w-[74px] shrink-0 text-[13px] text-suave"><b class="text-[15px] text-texto">${k}</b> ${name}</span>
+          <div class="grid flex-1 grid-cols-[repeat(18,minmax(0,1fr))] gap-0.5">${cells}</div>
+        </div>`;
     })
     .join('');
 }
@@ -980,67 +1116,193 @@ function renderEmlColumn(containerId, items) {
 
 function renderBuyNowAndBuild(snapshot) {
   const gold = snapshot.currentGold;
-  const topTwo = (snapshot.candidateItems || []).slice(0, 2);
-  const affordCount = topTwo.filter((c) => c.canAffordNow).length;
-
-  el('liveGoldHint').textContent = affordCount > 0 ? '✅ TE ALCANZA YA' : `Tienes ${gold}g`;
-  el('liveGoldHint').style.color = affordCount > 0 ? 'var(--success)' : 'var(--muted)';
-
-  el('buyNowGrid').innerHTML = topTwo
-    .map((item) => {
-      const price = typeof item.remainingCost === 'number' ? item.remainingCost : item.goldTotal;
-      const costText = item.canAffordNow ? (price === 0 ? 'GRATIS' : `${price}g`) : `Faltan ${Math.max(0, price - gold)}g`;
-      return `
-        <div class="buy-card ${item.canAffordNow ? 'ready' : ''}">
-          <img src="${item.iconUrl}" alt="${item.name}" class="buy-card-img" />
-          <div class="buy-card-body">
-            <div class="buy-card-name">${item.name}</div>
-            <div class="buy-card-cost">${costText}</div>
-            <div class="buy-card-tag">${item.reasonTag}</div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
   const eml = snapshot.earlyMidLateBuild || { early: [], mid: [], late: [] };
-  const bNote = el('buildNote');
-  if (bNote) {
-    bNote.textContent = snapshot.dataSource ? `📊 ${snapshot.dataSource}` : '6 Ítems';
-  }
-  renderEmlColumn('colEarly', eml.early);
-  renderEmlColumn('colMid', eml.mid);
-  renderEmlColumn('colLate', eml.late);
+  const steps = [...(eml.early || []), ...(eml.mid || []), ...(eml.late || [])].slice(0, 7);
+  const ta = snapshot.threatAnalysis;
 
+  const compEl = el('buildCompSummary');
+  if (compEl) {
+    if (ta) {
+      const reasons = [];
+      if (ta.needsAntiHeal && ta.antiHealReason) {
+        reasons.push({ tag: '🩸 Anti-cura', cls: 'text-peligro', text: ta.antiHealReason });
+      }
+      if (ta.needsAntiShield && ta.antiShieldReason) {
+        reasons.push({ tag: '🛡️ Anti-escudos', cls: 'text-oro', text: ta.antiShieldReason });
+      }
+      if (ta.adThreatPct >= 58) {
+        const adChamps = (ta.enemies || []).filter((e) => e.damageProfile === 'AD').slice(0, 2).map((e) => e.championName).join(', ');
+        reasons.push({
+          tag: `🛡️ ${ta.adThreatPct}% AD`,
+          cls: 'text-oro',
+          text: adChamps ? `Daño físico dominante (${adChamps}).` : 'Daño físico dominante rival.',
+        });
+      } else if (ta.apThreatPct >= 52) {
+        const apChamps = (ta.enemies || []).filter((e) => e.damageProfile === 'AP').slice(0, 2).map((e) => e.championName).join(', ');
+        reasons.push({
+          tag: `🛡️ ${ta.apThreatPct}% AP`,
+          cls: 'text-acento',
+          text: apChamps ? `Daño mágico dominante (${apChamps}).` : 'Daño mágico dominante rival.',
+        });
+      }
+      if (ta.needsArmorPen) {
+        reasons.push({ tag: '🗡️ Pen. Armadura', cls: 'text-oro', text: '2+ rivales acumulando Armadura.' });
+      }
+      if (ta.needsMagicPen) {
+        reasons.push({ tag: '🔮 Pen. Mágica', cls: 'text-acento', text: '2+ rivales acumulando Resist. Mágica.' });
+      }
+      const offMetaEnemies = (ta.enemies || []).filter((e) => e.isOffMetaBuild && e.detectedBuildLabel);
+      for (const e of offMetaEnemies) {
+        reasons.push({
+          tag: `🔄 ${e.championName} va ${e.detectedBuildLabel}`,
+          cls: 'text-oro',
+          text: 'Cambio de build detectado en vivo — revisa Alternativas flexibles.',
+        });
+      }
+
+      const compCount = steps.filter((s) => s.isCompAdapted).length;
+      compEl.innerHTML = `
+        <div class="rounded-lg border border-linea bg-panel p-2.5">
+          <div class="flex items-center justify-between gap-2 text-xs font-bold">
+            <span class="text-acento">POR COMPOSICIÓN RIVAL (${ta.adThreatPct}% AD · ${ta.apThreatPct}% AP)</span>
+            <span class="text-suave">${compCount} adaptado${compCount === 1 ? '' : 's'}</span>
+          </div>
+          ${
+            reasons.length > 0
+              ? `<ul class="mt-1.5 space-y-1 text-[13px] leading-snug">${reasons
+                  .map(
+                    (r) =>
+                      `<li><span class="font-bold ${r.cls}">${r.tag}:</span> <span class="text-suave">${r.text}</span></li>`,
+                  )
+                  .join('')}</ul>`
+              : '<p class="mt-1 text-[13px] text-suave">Composición rival balanceada: sigue tu build base sin desvíos urgentes.</p>'
+          }
+        </div>`;
+    } else {
+      compEl.innerHTML = '';
+    }
+  }
+
+  el('buildList').innerHTML =
+    steps
+      .map((it) => {
+        const owned = Boolean(it.owned);
+        const target = Boolean(it.isCurrentTarget) && !owned;
+        const isComp = Boolean(it.isCompAdapted);
+        const hasStateTag = !isComp && Boolean(it.dynamicTag);
+        const rowCls = target
+          ? '-mx-2 bg-panel p-2 border border-oro/40'
+          : isComp
+            ? '-mx-2 bg-panel/70 p-2 border border-acento/35'
+            : '';
+        const imgCls = !owned && !target && !isComp ? 'opacity-70' : '';
+        const badgeCls =
+          it.dynamicTag && it.dynamicTag.includes('CURA')
+            ? 'bg-peligro/15 text-peligro'
+            : 'bg-acento/15 text-acento';
+        const compBadge = isComp
+          ? `<span class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ${badgeCls}">POR COMP · ${it.dynamicTag || 'SITUACIONAL'}</span>`
+          : hasStateTag
+            ? `<span class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold bg-oro/15 text-oro">${it.dynamicTag}</span>`
+            : '';
+        const statusLine = it.statusNote ? it.statusNote : owned
+          ? 'Ya lo tienes'
+          : target
+            ? `Tu siguiente objeto · ${it.goldTotal === 0 ? 'Gratis (Misión)' : `${it.goldTotal} de oro`}`
+            : `${isComp ? 'Adaptado a esta partida' : 'Base de tu campeón'} · ${it.goldTotal === 0 ? 'Gratis (Misión)' : `${it.goldTotal} de oro`}`;
+        const whyLine = it.compReason
+          ? `<span class="block pt-0.5 text-[12px] leading-snug text-texto/85">Por qué: ${it.compReason}</span>`
+          : '';
+        return `
+          <li class="flex items-start gap-3 rounded-lg ${rowCls}">
+            <img src="${it.iconUrl || ''}" alt="" class="mt-0.5 size-10 shrink-0 rounded-md ${imgCls}" />
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[15px] leading-tight font-semibold">${it.name}</span>
+                ${compBadge}
+              </div>
+              <span class="block pt-0.5 text-[13px] font-medium ${target ? 'text-oro' : 'text-suave'}">${statusLine}</span>
+              ${whyLine}
+            </div>
+            ${owned ? '<i data-lucide="check" width="18" height="18" stroke-width="3" class="mt-1 shrink-0 text-acento" aria-label="Listo"></i>' : ''}
+          </li>`;
+      })
+      .join('') || '<li class="text-sm text-suave">Sin ruta de build para tu rol aún.</li>';
+
+  // Alternativas flexibles (Anti-escudos, meta, misiones gratis, etc.)
   const altSec = el('buildAltSection');
   const altList = el('buildAltList');
   const alts = snapshot.buildAlternatives || [];
   if (altSec && altList) {
-    if (alts.length === 0) {
-      altSec.classList.add('hidden');
-      altList.innerHTML = '';
-    } else {
-      altSec.classList.remove('hidden');
-      altList.innerHTML = alts
-        .map((alt) => {
-          const replaceTxt = alt.replacesItemName ? ` (en vez de ${alt.replacesItemName})` : '';
-          const altCostTxt = alt.goldTotal === 0 ? 'Gratis (Misión)' : `${alt.goldTotal}g`;
-          return `
-            <div class="build-alt-card">
-              <img src="${alt.iconUrl}" alt="${alt.name}" class="build-alt-img" />
-              <div style="min-width:0;flex:1;">
-                <div class="build-alt-top">
-                  <span class="build-alt-name">${alt.name} · ${altCostTxt}</span>
-                  <span class="build-alt-badge">${alt.badge}</span>
-                </div>
-                <div class="build-alt-why">${alt.whenToBuy}${replaceTxt}</div>
+    altSec.classList.toggle('hidden', alts.length === 0);
+    altList.innerHTML = alts
+      .map((alt) => {
+        const replaceTxt = alt.replacesItemName ? ` (en vez de ${alt.replacesItemName})` : '';
+        const altCostTxt = alt.goldTotal === 0 ? 'Gratis (Misión)' : `${alt.goldTotal}g`;
+        return `
+          <div class="flex items-start gap-3 rounded-lg border border-linea bg-panel/60 p-2">
+            <img src="${alt.iconUrl}" alt="${alt.name}" class="size-9 shrink-0 rounded-md" />
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[14px] font-semibold">${alt.name} · ${altCostTxt}</span>
+                <span class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold bg-oro/15 text-oro">${alt.badge}</span>
               </div>
+              <span class="block pt-0.5 text-[12px] leading-snug text-texto/85">${alt.whenToBuy}${replaceTxt}</span>
             </div>
-          `;
-        })
-        .join('');
-    }
+          </div>`;
+      })
+      .join('');
   }
+
+  const first = (snapshot.candidateItems || [])[0];
+  el('buyHint').innerHTML = `Con tus ${gold} de oro: <b class="font-semibold text-texto">${first ? first.name : 'espera tu próxima compra'}</b>${first?.reasonTag ? ` <span class="text-acento">(${first.reasonTag})</span>` : ''}.`;
+
+  // "Cómo vas": cuatro lecturas reales del motor
+  const ts = snapshot.towerState;
+  const diff = snapshot.teamGoldDiff ?? 0;
+  const csNow = Number(snapshot.csPerMin || 0);
+  const csTarget = Number(snapshot.csTargetPerMin || 0);
+  const indicators = [
+    {
+      nombre: 'Monstruos y súbditos',
+      valor: csNow.toFixed(1),
+      lectura: `Tu meta es ${csTarget.toFixed(1)}`,
+      ventaja: csNow >= csTarget,
+    },
+    {
+      nombre: 'Oro en objetos',
+      valor: `${diff >= 0 ? '+' : ''}${diff}g`,
+      lectura:
+        snapshot.teamItemGoldAlly != null && snapshot.teamItemGoldEnemy != null
+          ? `Tuyo ${(snapshot.teamItemGoldAlly / 1000).toFixed(1)}k · Rival ${(snapshot.teamItemGoldEnemy / 1000).toFixed(1)}k`
+          : diff >= 0
+            ? 'Vas por delante en objetos'
+            : 'Vas por detrás en objetos',
+      ventaja: diff >= 0,
+    },
+    {
+      nombre: 'Tus peleas',
+      valor: `${snapshot.myKills} / ${snapshot.myDeaths} / ${snapshot.myAssists}`,
+      lectura: snapshot.myDeaths <= 3 ? 'Buen balance: mueres poco' : 'Mueres bastante, cuidado',
+      ventaja: snapshot.myDeaths <= 3,
+    },
+    {
+      nombre: 'Torres',
+      valor: ts ? `${ts.allyTowersStanding} · ${ts.enemyTowersStanding}` : '—',
+      lectura: ts ? 'Tuyas · Rivales' : 'Sin datos',
+      ventaja: Boolean(ts && ts.allyTowersStanding >= ts.enemyTowersStanding),
+    },
+  ];
+  el('indicatorsList').innerHTML = indicators
+    .map(
+      (x) => `
+      <div>
+        <dt class="text-[13px] text-suave">${x.nombre}</dt>
+        <dd class="font-num text-[26px] leading-tight font-bold">${x.valor}</dd>
+        <dd class="text-[13px] leading-tight ${x.ventaja ? 'text-acento' : 'text-oro'}">${x.lectura}</dd>
+      </div>`,
+    )
+    .join('');
 }
 
 function renderAdvice(advice, shouldSpeak = false) {
@@ -1256,6 +1518,160 @@ function renderHomeDashboard() {
     .join('');
 }
 
+let macroCoachData = null;
+let poolAnalysisData = null;
+let idleSubView = 'home';
+let wasInLiveGame = false;
+
+function renderMacroCoachCard(report) {
+  const lm = report?.lastMatch;
+  const m = report?.metrics;
+  const hasAny = Boolean(report && (report.hasData || lm));
+  const titleEl = el('postResult');
+  const subEl = el('postSub');
+  const img = el('postChampImg');
+  const champ = lm?.championName || currentState?.mathSnapshot?.myChampion || '';
+  if (champ) {
+    img.src = champIconUrl(champ);
+    img.classList.remove('hidden');
+  } else {
+    img.classList.add('hidden');
+  }
+
+  const homeLastEl = el('homeLastMatchSummary');
+  if (!hasAny) {
+    if (homeLastEl) homeLastEl.textContent = 'Sin partida reciente registrada';
+    titleEl.textContent = 'Sin partidas aún';
+    titleEl.className = 'font-num text-[38px] leading-none font-bold text-acento';
+    subEl.textContent = 'Juega una partida para ver tu resumen';
+    el('postGoodTitle').textContent = '—';
+    el('postGoodText').textContent = '';
+    el('postMendTitle').textContent = '—';
+    el('postMendText').textContent = '';
+    el('postNumbers').innerHTML = '';
+    el('postGoal').textContent = 'Conecta tu cliente de LoL para cargar tu historial';
+    return;
+  }
+
+  const strength = (report.strengths || [])[0];
+  const improve = (report.improvements || [])[0];
+  const gano = lm ? Boolean(lm.win) : true;
+  if (homeLastEl) {
+    if (lm) {
+      const kdaStr = lm.kda ? ` (${lm.kda})` : `${lm.kills ?? 0}/${lm.deaths ?? 0}/${lm.assists ?? 0}`;
+      homeLastEl.textContent = `${gano ? 'Victoria' : 'Derrota'} · ${lm.championName}${lm.kills != null || lm.kda ? ` (${kdaStr.replace(/[()]/g, '')})` : ''}`;
+      homeLastEl.className = `mt-1 text-sm font-semibold ${gano ? 'text-acento' : 'text-peligro'}`;
+    } else if (m) {
+      homeLastEl.textContent = `Últimas ${m.totalGames} partidas analizadas`;
+      homeLastEl.className = 'mt-1 text-sm font-semibold text-texto';
+    }
+  }
+  titleEl.textContent = lm ? (gano ? 'Victoria' : 'Derrota') : 'Resumen de tu cuenta';
+  titleEl.className = `font-num text-[38px] leading-none font-bold ${lm && !gano ? 'text-peligro' : 'text-acento'}`;
+  subEl.textContent = lm
+    ? `${lm.championName} · ${lm.durationMin} minutos`
+    : m
+      ? `Últimas ${m.totalGames} partidas`
+      : 'Historial LCU';
+
+  el('postGoodTitle').textContent = strength?.title || 'Sin fortalezas claras aún';
+  el('postGoodText').textContent = strength?.detail || '';
+  el('postMendTitle').textContent = improve?.title || 'Sin puntos débiles claros';
+  el('postMendText').textContent = improve?.detail || '';
+  el('postGoal').textContent = improve?.title || lm?.takeaways?.[0] || 'Mantén tu control de visión y ritmo de farmeo';
+
+  const rows = [];
+  if (lm) {
+    rows.push({
+      nombre: 'Tus peleas',
+      detalle: 'Bajas, muertes y ayudas',
+      valor: `${lm.kills} / ${lm.deaths} / ${lm.assists}`,
+      comparado: m ? `Promedio muertes: ${m.avgDeaths}` : '',
+      ventaja: !m || lm.deaths <= m.avgDeaths,
+    });
+    rows.push({
+      nombre: 'Monstruos y súbditos',
+      detalle: 'Eliminados por minuto',
+      valor: `${lm.csPerMin}`,
+      comparado: m ? `Sueles hacer ${m.avgCsPerMin}` : '',
+      ventaja: !m || lm.csPerMin >= m.avgCsPerMin,
+    });
+    rows.push({
+      nombre: 'Visión del mapa',
+      detalle: 'Puntuación por minuto',
+      valor: `${lm.visionPerMin}`,
+      comparado: m ? `Sueles hacer ${m.avgVisionPerMin}` : '',
+      ventaja: !m || lm.visionPerMin >= m.avgVisionPerMin,
+    });
+  }
+  if (m) {
+    rows.push({
+      nombre: 'Victorias recientes',
+      detalle: `Últimas ${m.totalGames} partidas jugadas`,
+      valor: `${m.overallWinratePct}%`,
+      comparado: `Daño a torres: ${m.avgTurretDamage}`,
+      ventaja: m.overallWinratePct >= 50,
+    });
+  }
+  el('postNumbers').innerHTML = rows
+    .map(
+      (d) => `
+      <div class="flex items-center justify-between gap-4 py-2.5">
+        <dt class="text-[15px] leading-tight font-semibold">${d.nombre}<span class="block pt-0.5 text-[13px] font-normal text-suave">${d.detalle}</span></dt>
+        <dd class="text-right font-num text-2xl leading-none font-bold whitespace-nowrap">${d.valor}<span class="block pt-1 font-sans text-[13px] font-medium ${d.ventaja ? 'text-acento' : 'text-oro'}">${d.comparado}</span></dd>
+      </div>`,
+    )
+    .join('');
+  refreshIcons();
+}
+
+function renderPoolGapCard(data) {
+  const card = el('poolGapCard');
+  if (!card) return;
+  const analysis = data?.analysis;
+  if (!analysis) {
+    card.classList.add('hidden');
+    return;
+  }
+  const roleKey = selectedHomeRole === 'ALL' ? 'JUNGLE' : selectedHomeRole;
+  const rep = analysis[roleKey];
+  if (!rep) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+  card.innerHTML = `
+    <div class="section-header" style="margin-bottom: 6px;">
+      <span class="section-title">🧩 ANALIZADOR DE CHAMPION POOL (${rep.role})</span>
+      <span class="badge ${rep.scorePct >= 80 ? 'badge-cyan' : 'badge-gold'}">${rep.scorePct}% Cobertura</span>
+    </div>
+    <div class="pool-gap-champs">${(rep.champions || []).join(' · ') || 'Sin campeones configurados'}</div>
+    <div class="pool-gap-list">
+      ${
+        rep.gaps && rep.gaps.length > 0
+          ? rep.gaps.map((g) => `<div class="pool-gap-item">⚠️ ${g}</div>`).join('')
+          : '<div class="pool-gap-item ok">✅ Tu pool cubre AD, AP, Frontline, CC y escalado.</div>'
+      }
+    </div>
+  `;
+}
+
+async function loadMacroCoachAndPool() {
+  try {
+    const [mRes, pRes] = await Promise.all([fetch('/api/macro-coach'), fetch('/api/pool-analysis')]);
+    if (mRes.ok) {
+      macroCoachData = await mRes.json();
+      renderMacroCoachCard(macroCoachData);
+    }
+    if (pRes.ok) {
+      poolAnalysisData = await pRes.json();
+      renderPoolGapCard(poolAnalysisData);
+    }
+  } catch {
+    // Safe no-op offline
+  }
+}
+
 async function loadHomeDashboard() {
   try {
     const res = await fetch('/api/home');
@@ -1263,6 +1679,7 @@ async function loadHomeDashboard() {
     homeData = await res.json();
     lastHomeSummoner = homeData?.summonerName || null;
     renderHomeDashboard();
+    void loadMacroCoachAndPool();
   } catch {
     // Safe no-op offline
   }
@@ -1273,6 +1690,7 @@ document.querySelectorAll('[data-home-role]').forEach((btn) => {
     selectedHomeRole = btn.getAttribute('data-home-role') || 'ALL';
     localStorage.setItem('lol_copiloto_home_role', selectedHomeRole);
     renderHomeDashboard();
+    if (poolAnalysisData) renderPoolGapCard(poolAnalysisData);
   });
 });
 
@@ -1288,10 +1706,274 @@ if (syncHomeBtn) {
         lastHomeSummoner = homeData?.summonerName || null;
         renderHomeDashboard();
       }
+      await loadMacroCoachAndPool();
     } finally {
       syncHomeBtn.textContent = '↻ Sync';
     }
   });
+}
+
+const ROLE_FRIENDLY = {
+  TOP: 'Top',
+  JUNGLE: 'Jungla',
+  MIDDLE: 'Medio',
+  BOTTOM: 'Tirador',
+  UTILITY: 'Soporte',
+  UNKNOWN: 'Auto',
+};
+
+let activeCockpitTab = 'ahora';
+
+function setCockpitTab(tab) {
+  activeCockpitTab = tab;
+  document.querySelectorAll('[data-cockpit-panel]').forEach((panel) => {
+    panel.classList.toggle('hidden', panel.getAttribute('data-cockpit-panel') !== tab);
+  });
+  document.querySelectorAll('[data-cockpit-tab]').forEach((btn) => {
+    const on = btn.getAttribute('data-cockpit-tab') === tab;
+    btn.classList.toggle('text-acento', on);
+    btn.classList.toggle('text-suave', !on);
+    btn.classList.toggle('hover:text-texto', !on);
+    if (on) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  refreshIcons();
+}
+
+document.querySelectorAll('[data-cockpit-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.getAttribute('data-cockpit-tab') || 'ahora';
+    setCockpitTab(tab);
+  });
+});
+
+const cockpitNextSkillBtn = el('cockpitNextSkillBtn');
+if (cockpitNextSkillBtn) {
+  cockpitNextSkillBtn.addEventListener('click', () => setCockpitTab('build'));
+}
+
+function renderCockpitAhora(m) {
+  const tp = m.tacticalPlan;
+  const stance = tp?.playstyleStance || {
+    mode: 'BALANCED',
+    headline: 'Alterna farmeo y objetivos',
+    reason: 'Controla tu línea y acompaña al equipo en peleas favorables.',
+  };
+
+  // 1. Postura (segmentado, mismos tonos que Magic Patterns)
+  const stanceTone = { AGGRESSIVE: 'bg-acento text-fondo', BALANCED: 'bg-texto text-fondo', PASSIVE: 'bg-peligro text-fondo' };
+  el('cockpitStancePills')?.querySelectorAll('[data-stance]').forEach((p) => {
+    const key = p.getAttribute('data-stance');
+    const on = key === stance.mode;
+    p.className = `h-9 rounded-md text-[15px] font-bold transition-colors duration-150 ease-out ${on ? stanceTone[key] : 'text-suave hover:text-texto'}`;
+    p.setAttribute('aria-checked', String(on));
+  });
+  el('cockpitStanceHeadline').textContent = stance.headline || 'Sigue tu plan táctico';
+  el('cockpitStanceReason').textContent = stance.reason || '';
+
+  // 2. Ruta: escalón de campamentos (jungla) o combos (línea)
+  const routeBlock = el('cockpitRouteBlock');
+  if (tp?.visualRouteType === 'camps' && Array.isArray(tp.camps) && tp.camps.length > 0) {
+    const nextCamp = tp.camps.find((c) => c.status === 'NEXT') || tp.camps.find((c) => c.status !== 'DONE');
+    const nextDir = tp.jungleDirection === 'TOP_TO_BOT' ? 'BOT_TO_TOP' : 'TOP_TO_BOT';
+    const title = nextCamp
+      ? `Ve a <span class="text-acento">${nextCamp.name}</span>`
+      : `Ruta completa · <span class="text-acento">${tp.campsEnd?.label || 'Objetivo / Gank'}</span>`;
+    const nodes = tp.camps
+      .map((c, idx) => {
+        const isDone = c.status === 'DONE';
+        const isNext = c.status === 'NEXT';
+        const lit = isDone || isNext;
+        const circle = isDone
+          ? 'border-acento bg-fondo text-acento'
+          : isNext
+            ? 'border-acento bg-acento text-fondo'
+            : 'border-linea bg-fondo text-suave';
+        const label = isNext ? 'font-bold text-texto' : 'font-medium text-suave';
+        const inner = isDone
+          ? '<i data-lucide="check" width="19" height="19" stroke-width="3" aria-hidden="true"></i>'
+          : `<span class="font-num text-xl font-bold">${idx + 1}</span>`;
+        return `
+          <li class="relative flex-1">
+            ${idx > 0 ? `<span class="absolute top-5 right-1/2 h-0.5 w-full ${lit ? 'bg-acento' : 'bg-linea'}"></span>` : ''}
+            <div class="relative flex w-full flex-col items-center gap-1">
+              <span class="grid size-10 place-items-center rounded-full border-2 ${circle}">${inner}</span>
+              <span class="text-[13px] ${label}">${c.name}</span>
+            </div>
+          </li>`;
+      })
+      .join('');
+    routeBlock.innerHTML = `
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-[17px] font-bold">${title}</h2>
+        <button type="button" data-jungle-dir="${nextDir}" class="flex h-8 items-center gap-1.5 rounded-md bg-panel px-3 text-[13px] font-semibold hover:bg-linea"><i data-lucide="arrow-down-up" width="15" height="15" class="rotate-90" aria-hidden="true"></i>Invertir ruta</button>
+      </div>
+      <ol class="mt-2.5 flex">${nodes}</ol>`;
+  } else if (tp?.combos && tp.combos.length > 0) {
+    const rows = tp.combos
+      .slice(0, 2)
+      .map(
+        (cb) => `
+          <li class="flex items-start gap-3 py-2">
+            <span class="w-[110px] shrink-0 text-[13px] font-semibold text-suave">${cb.triggerIcon || '⚡'} ${cb.trigger}</span>
+            <span class="flex-1 text-[15px] leading-snug"><b class="text-acento">[${cb.actionSpellKey}]</b> ${cb.actionText}</span>
+          </li>`,
+      )
+      .join('');
+    routeBlock.innerHTML = `
+      <h2 class="text-[17px] font-bold">${tp.visualRouteTitle || 'Combos y línea'}</h2>
+      <ul class="mt-2 divide-y divide-linea">${rows}</ul>`;
+  } else {
+    routeBlock.innerHTML = `
+      <h2 class="text-[17px] font-bold">${tp?.goalBanner?.leftText || 'Mantén presión en tu línea'}</h2>
+      ${tp?.goalBanner?.rightBadge ? `<p class="mt-1 text-[13px] text-suave">${tp.goalBanner.rightBadge}</p>` : ''}`;
+  }
+
+  // 3. Compra ahora (dos objetos + CTA dorado)
+  const items = (m.candidateItems || []).slice(0, 2);
+  const primary = items[0];
+  const isStarter = Boolean(primary?.reasonTag?.includes('Inicial'));
+  const missing = primary ? Math.max(0, primary.remainingCost - m.currentGold) : 0;
+  const ctaText = !primary
+    ? `${m.currentGold} de oro acumulados`
+    : primary.canAffordNow && primary.remainingCost === 0
+      ? `⚡ Evolución gratis lista: ${primary.name}`
+      : primary.canAffordNow
+        ? `${isStarter ? 'Compra inicial lista' : 'Listo para comprar'} · ${m.currentGold} de oro`
+        : `Te faltan ${missing} de oro para ${primary.name}`;
+  el('cockpitBuyBlock').innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-[17px] font-bold">Compra ahora</h2>
+      <div class="flex text-[13px] font-semibold">
+        <span class="h-8 rounded-md px-2.5 leading-8 ${isStarter ? 'bg-panel text-texto' : 'text-suave'}">Compra inicial</span>
+        <span class="h-8 rounded-md px-2.5 leading-8 ${isStarter ? 'text-suave' : 'bg-panel text-texto'}">Vuelta a base</span>
+      </div>
+    </div>
+    <ul class="mt-1.5 grid grid-cols-2 gap-3">
+      ${
+        items.length > 0
+          ? items
+              .map((it) => {
+                const cost = typeof it.remainingCost === 'number' ? it.remainingCost : it.goldTotal;
+                const costLabel = it.canAffordNow
+                  ? cost === 0
+                    ? 'GRATIS'
+                    : `${cost}g · Lista`
+                  : `Faltan ${Math.max(0, cost - m.currentGold)}g`;
+                const costCls = it.canAffordNow ? 'text-acento' : 'text-oro';
+                return `
+          <li class="flex items-center gap-2.5">
+            <img src="${it.iconUrl || ''}" alt="" class="size-11 shrink-0 rounded-md" />
+            <p class="min-w-0 text-[15px] leading-tight font-semibold">${it.name}<span class="block font-num text-base leading-tight font-bold ${costCls}">${costLabel}</span>${it.reasonTag ? `<span class="block truncate text-[11px] font-medium text-acento">${it.reasonTag}</span>` : ''}</p>
+          </li>`;
+              })
+              .join('')
+          : '<li class="col-span-2 text-sm text-suave">Sin compras pendientes por ahora.</li>'
+      }
+    </ul>
+    <div class="mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-oro text-[15px] font-bold text-fondo">${ctaText}</div>`;
+
+  // 4. Objetivos (Dragón · Heraldo · Barón · Buff)
+  const list = m.objectiveTimers || [];
+  const dragon = list.find((t) => t.id === 'dragon');
+  const herald = list.find((t) => t.id === 'herald' || t.id === 'voidgrubs');
+  const baron = list.find((t) => t.id === 'baron');
+  const buff = m.baronBuff?.active
+    ? {
+        val: `${Math.floor(m.baronBuff.remainingSec / 60)}:${String(m.baronBuff.remainingSec % 60).padStart(2, '0')}`,
+        cls: 'text-acento',
+      }
+    : { val: 'Nadie', cls: 'text-suave' };
+  const entryTone = (entry) =>
+    !entry
+      ? 'text-suave'
+      : entry.status === 'UP' || entry.status === 'ACTIVE_BUFF'
+        ? 'text-acento'
+        : entry.status === 'SPAWNING_SOON'
+          ? 'text-oro'
+          : '';
+  const cell = (label, entry, fallbackVal) => `
+    <div class="px-2 text-left first:pl-0">
+      <span class="block text-[13px] font-medium whitespace-nowrap text-suave">${label}</span>
+      <span class="block font-num text-2xl leading-tight font-bold whitespace-nowrap tabular-nums ${entryTone(entry)}">${entry ? entry.formattedTime : fallbackVal}</span>
+    </div>`;
+  const baronFallback =
+    m.gameTimeSec < 1200
+      ? `${Math.floor((1200 - m.gameTimeSec) / 60)}:${String((1200 - m.gameTimeSec) % 60).padStart(2, '0')}`
+      : 'VIVO';
+  el('cockpitObjGrid').innerHTML = [
+    cell('Dragón', dragon, '5:00'),
+    cell(herald?.label || 'Heraldo', herald, m.gameTimeSec >= 1200 ? '—' : '14:00'),
+    cell('Barón', baron, baronFallback),
+    `<div class="pl-2"><span class="block text-[13px] font-medium whitespace-nowrap text-suave">Buff Barón</span><span class="block font-num text-2xl leading-tight font-bold tabular-nums ${buff.cls}">${buff.val}</span></div>`,
+  ].join('');
+
+  const extras = list.filter((t) => t.id.startsWith('inhib_') || t.id.startsWith('nexus_'));
+  const extraEl = el('objectiveTimersStrip');
+  if (extraEl) {
+    if (extras.length > 0) {
+      extraEl.style.display = 'flex';
+      extraEl.innerHTML = extras
+        .map((tm) => `<span class="obj-timer-pill ${tm.tone || 'ok'}">${tm.icon} ${tm.label}: <strong>${tm.formattedTime}</strong></span>`)
+        .join('');
+    } else {
+      extraEl.style.display = 'none';
+      extraEl.innerHTML = '';
+    }
+  }
+
+  // 5. Siguiente habilidad
+  const sp = m.skillPlan;
+  if (sp) {
+    const key = sp.recommendNowKey || 'Q';
+    const spellMeta = (sp.spells || []).find((s) => s.key === key);
+    el('cockpitNextSkillTitle').innerHTML =
+      sp.unspentPoints > 0
+        ? `Sube tu <span class="text-acento">${key}</span> ahora`
+        : `Próxima habilidad: <span class="text-acento">${key}</span> (Nv ${sp.recommendNowLevel})`;
+    el('cockpitNextSkillSub').textContent = sp.recommendNowAbilityName
+      ? `${sp.recommendNowAbilityName} · Orden: ${sp.summaryLabel}`
+      : `Orden: ${sp.summaryLabel}`;
+    const imgEl = el('cockpitNextSpellImg');
+    if (spellMeta?.iconUrl) {
+      imgEl.src = spellMeta.iconUrl;
+      imgEl.classList.remove('hidden');
+    } else {
+      imgEl.classList.add('hidden');
+    }
+  }
+}
+
+function renderLobbyScoutingCard(m) {
+  const card = el('lobbyScoutingCard');
+  if (!card) return;
+  const list = m.lobbyScouting || [];
+  if (list.length === 0) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+  card.innerHTML = `
+    <div class="section-header" style="margin-bottom: 6px;">
+      <span class="section-title">🔍 SCOUTING RIVAL (MODO REOJO)</span>
+      <span class="muted" style="font-size: 10px;">Amenazas clave</span>
+    </div>
+    <div class="scout-list">
+      ${list
+        .map(
+          (e) => `
+          <div class="scout-row ${e.threatLevel || 'LOW'}">
+            <img src="${e.iconUrl || ''}" alt="${e.championName}" class="scout-img" />
+            <div class="scout-main">
+              <div class="scout-name">${e.championName} <span class="scout-role">${ROLE_FRIENDLY[e.role] || e.role}</span></div>
+              <div class="scout-tags">${(e.tags || []).map((t) => `<span class="scout-tag">${t}</span>`).join('')}</div>
+            </div>
+          </div>
+        `,
+        )
+        .join('')}
+    </div>
+  `;
 }
 
 function renderState(state) {
@@ -1312,11 +1994,30 @@ function renderState(state) {
 
   const isChampSelect = state.mode === 'CHAMP_SELECT' || state.mode === 'DEMO_CHAMP_SELECT';
   const isInGame = state.mode === 'IN_GAME' || state.mode === 'DEMO_IN_GAME';
+  if (state.mode === 'IN_GAME') wasInLiveGame = true;
+  if (!isChampSelect && !isInGame && wasInLiveGame) {
+    wasInLiveGame = false;
+    idleSubView = 'post_game';
+  }
+  const showHome = !isChampSelect && !isInGame && idleSubView === 'home';
+  const showPost = !isChampSelect && !isInGame && idleSubView === 'post_game';
 
-  el('idleView').classList.toggle('hidden', isChampSelect || isInGame);
-  el('champSelectView').classList.toggle('hidden', !isChampSelect);
-  el('inGameView').classList.toggle('hidden', !isInGame);
+  setVisible(el('homeView'), showHome);
+  setVisible(el('idleView'), showPost);
+  setVisible(el('champSelectView'), isChampSelect);
+  setVisible(el('inGameView'), isInGame);
   el('laneRadarCard').classList.toggle('hidden', !isInGame);
+  setPhaseTabsActive(isInGame ? 'in_game' : isChampSelect ? 'champ_select' : idleSubView);
+
+  const heroStatusEl = el('homeHeroStatus');
+  if (heroStatusEl) {
+    heroStatusEl.textContent = state.lcuConnected
+      ? `🟢 LoL conectado${state.summonerName ? ` · ${state.summonerName}` : ''}`
+      : '⏳ Esperando cliente LoL';
+    heroStatusEl.className = state.lcuConnected
+      ? 'rounded-full border border-acento/40 bg-acento/10 px-3 py-1 text-xs font-semibold text-acento'
+      : 'rounded-full border border-linea bg-panel px-3 py-1 text-xs font-semibold text-suave';
+  }
 
   if (!isChampSelect && !isInGame) {
     const badges = el('idleBadges');
@@ -1334,6 +2035,7 @@ function renderState(state) {
       span.textContent = b.txt;
       badges.appendChild(span);
     }
+    renderMacroCoachCard(macroCoachData);
 
     if (!homeData || (state.summonerName && state.summonerName !== lastHomeSummoner)) {
       void loadHomeDashboard();
@@ -1345,7 +2047,7 @@ function renderState(state) {
   if (isChampSelect && state.champSelect) {
     const cs = state.champSelect;
     const rec = state.draftRecommendation;
-    el('csPhaseLabel').textContent = state.mode === 'DEMO_CHAMP_SELECT' ? 'SIMULACIÓN DE SELECCIÓN' : 'SELECCIÓN EN VIVO';
+    el('csPhaseLabel').textContent = state.mode === 'DEMO_CHAMP_SELECT' ? 'DEMO' : 'EN VIVO';
     const roleTag = cs.localAssignedPosition === 'UNKNOWN' ? 'AUTO' : cs.localAssignedPosition;
     const manualSuffix = state.manualRoleOverride && state.manualRoleOverride !== 'AUTO' ? ' (Manual)' : '';
     el('csRoleLabel').textContent = `ROL: ${roleTag}${manualSuffix}`;
@@ -1358,9 +2060,10 @@ function renderState(state) {
     } else {
       csImg.classList.add('hidden');
     }
-    el('csChampLabel').textContent = hasChamp
-      ? `${cs.localChampionName} · ${rec?.archetypeLabel || ''}`
-      : 'Selecciona tu campeón en LoL...';
+    const roleName = (ROLE_FRIENDLY[roleTag] || 'tu rol').toLowerCase();
+    el('csHeadline').textContent = hasChamp
+      ? `${cs.localChampionName}${rec?.archetypeLabel ? ` · ${rec.archetypeLabel}` : ''}`
+      : `Te toca elegir ${roleName}`;
 
     const csSkillEl = el('csSkillSummary');
     if (hasChamp && rec?.skillPlan) {
@@ -1395,62 +2098,77 @@ function renderState(state) {
       }.`;
     }
 
-    el('csAlerts').innerHTML = (rec?.alerts || [])
-      .map(
-        (txt) =>
-          `<span class="badge ${txt.includes('⚠️') || txt.includes('🩸') ? 'badge-danger' : 'badge-cyan'}">${txt}</span>`,
-      )
-      .join('');
-
-    el('csSuggestionsTitle').textContent = state.summonerName
-      ? `🎯 Opciones (${rec?.dataSource || 'Meta'} + ${state.summonerName})`
-      : `🎯 Picks Recomendados (${rec?.dataSource || '% Meta'})`;
-
-    el('csSuggestions').innerHTML = (rec?.suggestedChampions || [])
-      .map((pick) => {
-        const wrCls = pick.metaWinratePct >= 51 ? 'good' : pick.metaWinratePct < 50 ? 'bad' : '';
-        const synCls = pick.fitScorePct >= 75 ? 'cyan' : pick.fitScorePct < 60 ? 'bad' : '';
-        const masteryMatch = (pick.personalSummary || '').match(/Maestr[ií]a\s*(\d+)\s*\(([^)]+)\)/i);
-        const personalShort = masteryMatch
-          ? `M${masteryMatch[1]} · ${masteryMatch[2].replace(' pts', '')}`
-          : pick.personalSummary?.includes('Sin partidas')
-            ? 'Sin datos'
-            : 'Jugado';
-        const personalCls = masteryMatch && pick.category !== 'POOL_WARNING' ? 'good' : pick.category === 'POOL_WARNING' ? 'bad' : '';
-        const tagsHtml = (pick.tags || []).map((t) => `<span class="draft-tag-chip">${t}</span>`).join('');
-        const tierHtml = pick.tier ? `<span class="draft-tier-pill">${pick.tier}</span>` : '';
+    // Consejos de equipo (Magic Patterns: pulgar verde / escudo rojo)
+    const advice = [...(rec?.alerts || [])];
+    if (rec?.teamScalingCurve?.label) advice.push(`📈 ${rec.teamScalingCurve.label}`);
+    el('csAlerts').innerHTML = advice
+      .map((txt) => {
+        const warn = txt.includes('⚠️') || txt.includes('🩸');
+        const clean = txt.replace(/\p{Extended_Pictographic}|\uFE0F/gu, '').trim();
         return `
-          <div class="draft-pick-card ${pick.category || 'PRIMARY'}">
-            <div class="draft-portrait-wrap">
-              <img src="${pick.iconUrl || ''}" alt="${pick.name}" class="draft-portrait-img" />
-              ${tierHtml}
-            </div>
-            <div class="draft-pick-body">
-              <div class="draft-top-row">
-                <span class="draft-champ-name">${pick.name}</span>
-                <span class="draft-cat-pill ${pick.category || ''}">${pick.categoryLabel || ''}</span>
-              </div>
-              <div class="draft-metrics">
-                <div class="draft-metric-box ${wrCls}">
-                  <div class="draft-metric-lbl">WR Parche</div>
-                  <div class="draft-metric-val">${pick.metaWinratePct}%</div>
-                </div>
-                <div class="draft-metric-box ${synCls}">
-                  <div class="draft-metric-lbl">Sinergia</div>
-                  <div class="draft-metric-val">${pick.fitScorePct}%</div>
-                </div>
-                <div class="draft-metric-box ${personalCls}">
-                  <div class="draft-metric-lbl">Tu Cuenta</div>
-                  <div class="draft-metric-val">${personalShort}</div>
-                </div>
-              </div>
-              ${tagsHtml ? `<div class="draft-tags">${tagsHtml}</div>` : ''}
-              <div class="draft-why">${pick.shortWhy || pick.reason}</div>
-            </div>
-          </div>
-        `;
+          <p class="flex gap-2.5 text-[15px] leading-snug">
+            <i data-lucide="${warn ? 'shield-alert' : 'thumbs-up'}" width="18" height="18" class="mt-0.5 shrink-0 ${warn ? 'text-peligro' : 'text-acento'}" aria-hidden="true"></i>
+            <span>${clean}</span>
+          </p>`;
       })
       .join('');
+
+    // Equipos (retratos 5 × 2)
+    const teamList = (list, enemy) =>
+      (list || [])
+        .map((s) => {
+          const name = s.championName && s.championName !== 'Sin elegir' ? s.championName : '';
+          const me = Boolean(s.isLocalPlayer);
+          const outline = me ? 'outline-2 outline-offset-2 outline-acento' : '';
+          const img = name
+            ? `<img src="${champIconUrl(name)}" alt="${name}" class="mx-auto size-12 rounded-md ${outline}" onerror="this.style.visibility='hidden'" />`
+            : `<span class="mx-auto block size-12 rounded-md bg-panel ${outline}"></span>`;
+          const label = me ? 'Tú' : ROLE_NAME[s.assignedPosition] || '';
+          return `<li class="text-center">${img}<span class="mt-1.5 block text-[13px] ${me ? 'font-bold' : 'text-suave'}">${label}</span></li>`;
+        })
+        .join('');
+    el('csAllyList').innerHTML = teamList(cs.myTeam, false);
+    el('csEnemyList').innerHTML = teamList(cs.theirTeam, true);
+
+    // Opciones (la primera es la recomendada)
+    el('csSuggestions').innerHTML = (rec?.suggestedChampions || [])
+      .map((pick, idx) => {
+        const on = idx === 0;
+        return `
+          <div role="radio" aria-checked="${on}" class="flex w-full items-start gap-3 rounded-lg border-2 p-2.5 text-left ${on ? 'border-acento bg-panel' : 'border-linea'}">
+            <img src="${pick.iconUrl || champIconUrl(pick.name)}" alt="" class="size-12 rounded-md" />
+            <span class="min-w-0 flex-1">
+              <span class="flex flex-wrap items-baseline justify-between gap-x-2">
+                <b class="text-[17px] leading-tight">${pick.name}</b>
+                <span class="text-[13px] font-semibold ${on ? 'text-acento' : 'text-suave'}">${pick.categoryLabel || ''}</span>
+              </span>
+              <span class="mt-0.5 block text-sm leading-snug text-suave">${pick.shortWhy || pick.reason || ''}</span>
+            </span>
+          </div>`;
+      })
+      .join('');
+
+    // Bans y runas quedan en el desplegable de la parte inferior
+    const bansCard = el('csBansCard');
+    const bansList = el('csBansList');
+    if (bansCard && bansList && rec?.recommendedBans && rec.recommendedBans.length > 0) {
+      bansCard.classList.remove('hidden');
+      bansList.innerHTML = rec.recommendedBans
+        .map(
+          (b) => `
+          <div class="cs-ban-pill ${b.priority === 'HIGH' ? 'high' : ''}">
+            <img src="${b.iconUrl || ''}" alt="${b.name}" class="cs-ban-img" />
+            <div class="cs-ban-info">
+              <div class="cs-ban-name">${b.name}</div>
+              <div class="cs-ban-reason">${b.reason}</div>
+            </div>
+          </div>
+        `,
+        )
+        .join('');
+    } else if (bansCard) {
+      bansCard.classList.add('hidden');
+    }
   }
 
   if (isInGame && state.mathSnapshot) {
@@ -1458,12 +2176,16 @@ function renderState(state) {
     const ts = m.towerState;
 
     el('heroImg').src = m.myChampionIconUrl || '';
-    el('heroTitle').textContent = `${m.myChampion.toUpperCase()} · ${m.myRole} · Nv ${m.myLevel}`;
-    el('heroSub').textContent = `Min ${m.gameTimeFormatted} · CS ${m.csPerMin}/m · Torres ${ts?.allyTowersStanding ?? 11} vs ${ts?.enemyTowersStanding ?? 11}`;
-    el('statGold').textContent = `💰 ${m.currentGold}g`;
+    el('heroTitle').textContent = m.myChampion;
+    el('heroSub').textContent = `${ROLE_FRIENDLY[m.myRole] || m.myRole} · Nivel ${m.myLevel} · ${m.csPerMin} súbditos/m`;
+    el('statGold').textContent = `${m.currentGold}`;
+    el('statMinute').textContent = m.gameTimeFormatted || '0:00';
 
+    renderCockpitAhora(m);
     renderVisualTempoCard(m);
+    renderLobbyScoutingCard(m);
     renderGankRiskCard(m);
+    renderMatchupAndMinimap(m);
     renderDangerStrip(m);
     renderClassicSkillMatrix(m.skillPlan);
     renderBuyNowAndBuild(m);
@@ -1498,17 +2220,13 @@ function renderState(state) {
         const lKey = lane.role === 'TOP' || lane.role === 'MIDDLE' || lane.role === 'BOTTOM' ? lane.role : null;
         const laneT = lKey && ts?.byLane?.[lKey];
         const laneOpen = Boolean(
-          (laneT && (!laneT.allyT1Alive || !laneT.enemyT1Alive)) ||
-          ts?.mapPhase !== 'PLATES_EARLY' ||
-          m.gameTimeSec >= 840,
+          (laneT && (!laneT.allyT1Alive || !laneT.enemyT1Alive)) || ts?.mapPhase !== 'PLATES_EARLY' || m.gameTimeSec >= 840,
         );
         const towerStr = laneT
           ? `Tuya ${laneT.allyT1Alive ? '🏰' : '❌'} · Rival ${laneT.enemyT1Alive ? '🏰' : '❌'}`
           : `${lane.goldDiffItems >= 0 ? '+' : ''}${lane.goldDiffItems}g`;
         const tag =
-          lane.status === 'DANGER_1V2' && laneOpen
-            ? '🔴 MUY PELIGROSO'
-            : STATUS_BADGE_TEXT[lane.status] || lane.status;
+          lane.status === 'DANGER_1V2' && laneOpen ? '🔴 MUY PELIGROSO' : STATUS_BADGE_TEXT[lane.status] || lane.status;
         return `
           <div class="lane-row ${lane.status}">
             <span class="lane-role">${SHORT_ROLE[lane.role] || lane.role}</span>
@@ -1522,6 +2240,88 @@ function renderState(state) {
 
   reconcilePersistentOrders(state);
   renderAdvice(state.lastAdvice || null, false);
+  refreshIcons();
+}
+
+/** Mapa de la Grieta + rival y plan por nivel (pestaña Mapa y Rival). */
+const MINIMAP_CAMPS = {
+  sapo: [14.5, 43],
+  azul: [25.7, 46.7],
+  lobos: [25.6, 56.5],
+  picuchillos: [46.9, 63.6],
+  rojo: [52.3, 73],
+  rocas: [57.8, 82.8],
+};
+const normKey = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z]/g, '');
+
+function renderMatchupAndMinimap(m) {
+  const mp = m.matchupPlan;
+  if (mp) {
+    el('matchupEnemyImg').src = champIconUrl(mp.enemyChampion);
+    el('matchupTitle').textContent = `Contra ${mp.enemyChampion}`;
+    el('matchupSub').textContent = `${mp.role} · ${mp.difficultyBadge}`;
+    el('matchupRows').innerHTML = [
+      { cuando: 'Nivel 1 a 3', texto: mp.lv1to3 },
+      { cuando: 'Nivel 6', texto: mp.lv6Spike },
+      { cuando: '1er objeto', texto: mp.firstItemSpike },
+      { cuando: 'Ojo', texto: mp.keyThreatTip, aviso: true },
+    ]
+      .map(
+        (r) => `
+        <li class="grid grid-cols-[84px_1fr] gap-3 py-2.5">
+          <span class="text-[13px] leading-snug font-semibold">${r.cuando}</span>
+          <p class="text-[15px] leading-snug ${r.aviso ? 'text-oro' : ''}">${r.texto || ''}</p>
+        </li>`,
+      )
+      .join('');
+  } else {
+    el('matchupEnemyImg').src = '';
+    el('matchupTitle').textContent = 'Sin rival directo';
+    el('matchupSub').textContent = '';
+    el('matchupRows').innerHTML = '';
+  }
+
+  const patch = currentState?.patchVersion || '16.24.1';
+  const camps = (m.tacticalPlan?.camps || [])
+    .map((c) => ({ ...c, key: normKey(c.name) }))
+    .filter((c) => MINIMAP_CAMPS[c.key]);
+  const linea = camps.map((c) => MINIMAP_CAMPS[c.key].join(',')).join(' ');
+  const dots = camps
+    .map((c) => {
+      const [cx, cy] = MINIMAP_CAMPS[c.key];
+      const ahora = c.status === 'NEXT';
+      const hecho = c.status === 'DONE';
+      return `<g>${
+        ahora ? `<circle cx="${cx}" cy="${cy}" r="6" fill="none" stroke="#6fe3c1" stroke-width="0.9" />` : ''
+      }<circle cx="${cx}" cy="${cy}" r="${ahora ? 4 : 2.6}" fill="${ahora ? '#6fe3c1' : hecho ? '#8a8f94' : '#fff'}" stroke="#000" stroke-width="0.8" /></g>`;
+    })
+    .join('');
+  const objectives = m.objectiveTimers || [];
+  const dragon = objectives.find((t) => t.id === 'dragon');
+  const baron = objectives.find((t) => t.id === 'baron');
+  const objSpots = [
+    { x: 66.6, y: 70, label: dragon ? `Dragón ${dragon.formattedTime}` : 'Dragón', vivo: !dragon || dragon.status === 'UP' },
+    { x: 33.8, y: 29.5, label: baron ? `Barón ${baron.formattedTime}` : 'Barón', vivo: !baron || baron.status === 'UP' },
+  ]
+    .map(
+      (o) =>
+        `<rect x="${o.x - 3}" y="${o.y - 3}" width="6" height="6" transform="rotate(45 ${o.x} ${o.y})" fill="${o.vivo ? '#6fe3c1' : '#000'}" stroke="${o.vivo ? '#000' : '#fff'}" stroke-width="0.8" /><text x="${o.x + 6}" y="${o.y + 1.7}" font-size="5" font-weight="700" fill="#fff" stroke="#000" stroke-width="1.2" paint-order="stroke">${o.label}</text>`,
+    )
+    .join('');
+  el('minimapBox').innerHTML = `
+    <img src="https://ddragon.leagueoflegends.com/cdn/${patch}/img/map/map11.png" alt="Mapa de la Grieta" class="h-full w-full object-cover opacity-60" />
+    <svg viewBox="0 0 100 100" class="absolute inset-0 h-full w-full" aria-hidden="true">
+      <polyline points="${linea}" fill="none" stroke="#fff" stroke-width="0.8" stroke-dasharray="2 1.6" />
+      ${dots}
+      ${objSpots}
+    </svg>`;
+  const next = camps.find((c) => c.status === 'NEXT');
+  el('minimapCaption').innerHTML = next ? `Sigue <b class="text-acento">${next.name}</b>.` : 'Ruta completa.';
 }
 
 async function triggerAdviceNow() {
@@ -1600,6 +2400,9 @@ function connectWebSocket() {
       const msg = JSON.parse(ev.data);
       if (msg.event === 'state') {
         renderState(msg.data);
+      } else if (msg.event === 'macroCoach') {
+        macroCoachData = msg.data;
+        renderMacroCoachCard(macroCoachData);
       } else if (msg.event === 'advice') {
         renderAdvice(msg.data, false);
       } else if (msg.event === 'auto_base') {
@@ -1621,6 +2424,44 @@ function connectWebSocket() {
     setTimeout(connectWebSocket, 2500);
   };
 }
+
+/** Cambia de fase: en partida real no se puede forzar; en modo demo/normal se simula la fase. */
+async function goPhase(target) {
+  const isLiveReal =
+    currentState && !currentState.demoScenario && (currentState.mode === 'IN_GAME' || currentState.mode === 'CHAMP_SELECT');
+  if (isLiveReal) return;
+  if (target === 'home' || target === 'post_game') {
+    idleSubView = target;
+    if (currentState?.demoScenario) {
+      try {
+        await fetch('/api/demo/off', { method: 'POST' });
+      } catch {
+        // ignore network error
+      }
+      return;
+    }
+    if (currentState) renderState(currentState);
+    return;
+  }
+  const scenario = target === 'champ_select' ? 'champ_select_demo' : target === 'in_game' ? 'jungle_midgame' : 'off';
+  try {
+    await fetch(`/api/demo/${scenario}`, { method: 'POST' });
+  } catch {
+    // ignore network error
+  }
+}
+
+document.querySelectorAll('[data-phase-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => goPhase(btn.dataset.phaseTab));
+});
+
+el('homeGoPostBtn')?.addEventListener('click', () => goPhase('post_game'));
+
+// Post-partida → "Preparar otra partida" lleva a Selección, igual que en Magic Patterns.
+el('prepMatchBtn')?.addEventListener('click', () => goPhase('champ_select'));
+
+// Selección → botón inferior aplica runas y build (mismo flujo que el botón de forzar).
+el('selectApplyBtn')?.addEventListener('click', () => el('manualSyncSetupBtn')?.click());
 
 fetch('/api/status')
   .then((r) => r.json())

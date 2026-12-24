@@ -2040,3 +2040,255 @@ test('Post-evolution Support hides evolution alternatives, and LoL Shop Item Set
   assert.equal(mainIds[0], 3876, 'Main Build block for Maokai Support must start with Solstice Sleigh (3876)');
   assert.equal(altIds[0], 3869, 'Alternate Items block for Maokai Support must start with Celestial Opposition (3869)');
 });
+
+test('Quick Wins: recommendedBans prioritizes OP.GG weakCounters, adapts OP.GG runes vs CC/Tanks, and computes objectiveTimers + Baron buff', async () => {
+  const patchService = new PatchSyncService();
+
+  // 1. Recommended Bans in Draft
+  const csDemo = getDemoScenario('champ_select_demo');
+  assert.ok(csDemo.champSelect);
+  const draft = analyzeDraftComposition(csDemo.champSelect, patchService);
+  assert.ok(Array.isArray(draft.recommendedBans));
+  assert.equal(draft.recommendedBans!.length, 3);
+  assert.ok(draft.recommendedBans!.every((b) => b.name && b.reason));
+
+  // 2. OP.GG Rune Page shard & Cut Down adaptation
+  const { buildChampionRuneAndItemSetup } = await import('../engine/runeAndBuildBuilder.js');
+  const setup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Viego',
+      role: 'JUNGLE',
+      enemyHasHighHeal: false,
+      enemyHeavyCc: true,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+      enemyTankCount: 2,
+      opggBuild: {
+        championName: 'Viego',
+        role: 'JUNGLE',
+        source: 'opgg',
+        fetchedAt: new Date().toISOString(),
+        starterIds: [1101, 2003],
+        bootsId: 3047,
+        coreItemIds: [3153, 6610, 3053],
+        fourthItemIds: [6333],
+        fifthItemIds: [3026],
+        runePage: {
+          primaryStyleId: 8000,
+          subStyleId: 8300,
+          selectedPerkIds: [8010, 9111, 9104, 8014, 8304, 8347, 5005, 5008, 5001],
+        },
+        skillOrder: ['Q', 'W', 'E'],
+        summonerSpellIds: [4, 11],
+        weakCounters: [],
+      },
+    },
+    patchService,
+  );
+  assert.equal(setup.runePage.selectedPerkIds[8], 5013, 'Should adapt defensive shard to Tenacity (5013) vs heavy CC');
+  assert.equal(setup.runePage.selectedPerkIds[3], 8017, 'Should swap Coup de Grace (8014) -> Cut Down (8017) vs 2+ tanks');
+  assert.ok(setup.archetypeLabel.includes('+Tenacidad vs CC'));
+
+  // 3. Objective Timers: Dragon 45s warning, Baron buff active holders, Inhib & Nexus turret respawn
+  const { computeObjectiveTimers } = await import('../engine/mathEngine.js');
+  const baseLive = getDemoScenario('jungle_midgame').liveData!;
+  const timerGame: LiveGameData = {
+    ...baseLive,
+    gameData: { ...baseLive.gameData, gameTime: 1300 },
+    events: {
+      Events: [
+        { EventID: 1, EventName: 'DragonKill', EventTime: 1045 }, // next dragon at 1345 -> 45s away!
+        { EventID: 2, EventName: 'BaronKill', EventTime: 1240, KillerName: baseLive.allPlayers[0].summonerName }, // 120s left
+        { EventID: 3, EventName: 'InhibKilled', EventTime: 1100, TurretKilled: 'Turret_T2_L_01_A' }, // 100s left
+        { EventID: 4, EventName: 'TurretKilled', EventTime: 1200, TurretKilled: 'Turret_T2_C_01_A' }, // 80s left
+      ],
+    },
+  };
+  const { objectiveTimers, baronBuff, voiceAlert } = computeObjectiveTimers(timerGame);
+  assert.ok(voiceAlert && voiceAlert.includes('Dragón en 45 segundos'));
+  assert.ok(baronBuff?.active && baronBuff.remainingSec === 120);
+  assert.ok(objectiveTimers.some((t) => t.id === 'dragon' && t.status === 'SPAWNING_SOON'));
+  assert.ok(objectiveTimers.some((t) => t.id === 'baron_buff' && t.status === 'ACTIVE_BUFF'));
+  assert.ok(objectiveTimers.some((t) => t.id.startsWith('inhib_')));
+  assert.ok(objectiveTimers.some((t) => t.id.startsWith('nexus_')));
+});
+
+test('Explainable Draft: computes teamScalingCurve, factorBreakdown/estimatedWinProbPct, and analyzeChampionPool gaps', async () => {
+  const patchService = new PatchSyncService();
+  const csDemo = getDemoScenario('champ_select_demo');
+  const draft = analyzeDraftComposition(csDemo.champSelect!, patchService);
+
+  assert.ok(draft.teamScalingCurve && typeof draft.teamScalingCurve.label === 'string');
+  const topPick = draft.suggestedChampions[0];
+  assert.ok(typeof topPick.estimatedWinProbPct === 'number' && topPick.estimatedWinProbPct >= 42);
+  assert.ok(Array.isArray(topPick.factorBreakdown));
+
+  const { analyzeChampionPool } = await import('../engine/mathEngine.js');
+  const report = analyzeChampionPool(
+    {
+      JUNGLE: ['Viego', 'Vi'], // AD only, no AP, no Tank
+      TOP: ['Ornn', 'Garen'],
+      MIDDLE: ['Ahri', 'Syndra'],
+      BOTTOM: ['Jinx', "Kai'Sa"],
+      UTILITY: ['Thresh', 'Lulu'],
+    },
+    patchService,
+  );
+  assert.equal(report.JUNGLE.hasAp, false);
+  assert.equal(report.JUNGLE.hasTank, false);
+  assert.ok(report.JUNGLE.gaps.some((g) => g.includes('AP')));
+  assert.ok(report.JUNGLE.gaps.some((g) => g.includes('Tanque')));
+});
+
+test('Matchup Plan by Level: generates lv1to3, lv6Spike, firstItemSpike, and keyThreatTip for direct lane opponent', () => {
+  const patchService = new PatchSyncService();
+  const topLive = getDemoScenario('jungle_midgame').liveData!;
+  const snap = buildGameMathSnapshot(topLive, patchService);
+  assert.ok(snap.matchupPlan, 'matchupPlan should be populated when direct lane opponent exists');
+  assert.ok(snap.matchupPlan!.enemyChampion.length > 0);
+  assert.ok(snap.matchupPlan!.lv1to3.length > 10);
+  assert.ok(snap.matchupPlan!.lv6Spike.length > 10);
+  assert.ok(snap.matchupPlan!.firstItemSpike.length > 10);
+  assert.ok(snap.matchupPlan!.keyThreatTip.length > 10);
+});
+
+test('AI Macro Coach: buildMacroCoachReport identifies Top 3 strengths and Top 3 improvement areas', async () => {
+  const { buildMacroCoachReport } = await import('../services/playerStatsSync.js');
+  const report = buildMacroCoachReport({
+    summonerName: 'Tester',
+    puuid: 'puuid-1',
+    syncedAt: new Date().toISOString(),
+    champions: {},
+    macroMetrics: {
+      totalGames: 25,
+      overallWinratePct: 56,
+      avgCsPerMin: 7.1,
+      avgVisionPerMin: 0.55,
+      avgDeaths: 6.8,
+      avgGoldPerMin: 410,
+      avgTurretDamage: 1200,
+      avgObjectiveDamage: 9000,
+    },
+    lastMatch: {
+      championName: 'Viego',
+      win: true,
+      kills: 8,
+      deaths: 7,
+      assists: 9,
+      csPerMin: 6.8,
+      visionPerMin: 0.6,
+      durationMin: 31,
+      takeaways: ['Muertes altas (7): revisa tus backs y respeto al jungla rival.'],
+    },
+  });
+
+  assert.equal(report.hasData, true);
+  assert.ok(report.strengths.some((s) => s.title.includes('farmeo')));
+  assert.ok(report.improvements.some((i) => i.title.includes('muertes')));
+  assert.ok(report.improvements.some((i) => i.title.includes('visión')));
+  assert.ok(report.improvements.some((i) => i.title.includes('torres')));
+  assert.equal(report.lastMatch?.championName, 'Viego');
+});
+
+test('Reactive Spells & Lobby Scouting: recommends Cleanse vs heavy CC and produces actionable enemy tags', async () => {
+  const patchService = new PatchSyncService();
+  const { recommendSummonerSpells } = await import('../engine/runeAndBuildBuilder.js');
+  const spells = recommendSummonerSpells({
+    championName: 'Jinx',
+    role: 'BOTTOM',
+    enemyHasHighHeal: false,
+    enemyHeavyCc: true,
+    enemyHeavyAp: false,
+    enemyHeavyAd: false,
+  });
+  assert.equal(spells.spell2Id, 1, 'ADC should get Cleanse (1) against heavy CC');
+  assert.ok(spells.label.includes('Limpiar'));
+
+  const live = getDemoScenario('jungle_midgame').liveData!;
+  const snap = buildGameMathSnapshot(live, patchService);
+  assert.ok(Array.isArray(snap.lobbyScouting) && snap.lobbyScouting!.length === 5);
+  assert.ok(snap.lobbyScouting!.some((e) => e.tags.some((t) => t.includes('Fed'))));
+});
+
+test('Level-1 Starter Items: suggests starter even if player already holds a ward or potion in inventory', () => {
+  const patchService = new PatchSyncService();
+  const base = getDemoScenario('jungle_midgame').liveData!;
+  const lvl1WithPotion: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 25 },
+    activePlayer: {
+      ...base.activePlayer,
+      level: 1,
+      currentGold: 450,
+    },
+    allPlayers: base.allPlayers.map((p) =>
+      p.summonerName === base.activePlayer.summonerName
+        ? {
+            ...p,
+            level: 1,
+            items: [
+              {
+                canUse: true,
+                consumable: true,
+                count: 1,
+                displayName: 'Poción de vida',
+                itemID: 2003,
+                price: 50,
+                rawDescription: '',
+                rawDisplayName: '',
+                slot: 0,
+              },
+              {
+                canUse: true,
+                consumable: false,
+                count: 1,
+                displayName: 'Tótem centinela',
+                itemID: 3340,
+                price: 0,
+                rawDescription: '',
+                rawDisplayName: '',
+                slot: 6,
+              },
+            ],
+          }
+        : p,
+    ),
+  };
+
+  const snap = buildGameMathSnapshot(lvl1WithPotion, patchService);
+  assert.equal(snap.candidateItems[0]?.reasonTag, 'Compra Inicial (Nivel 1)');
+  assert.equal(snap.tacticalPlan.flowSteps[0]?.step, '1. COMPRA INICIAL');
+  assert.equal(snap.buildRoute[0]?.owned, false);
+});
+
+test('computeTowerState parses Season 16 Riot Turret_TOrder/Turret_TChaos_L{0|1|2}_P{2|3} event names accurately', () => {
+  const jgBase = getDemoScenario('jungle_midgame').liveData;
+  assert.ok(jgBase);
+  const s16Data = {
+    ...jgBase,
+    gameData: { ...jgBase.gameData, gameTime: 1300 },
+    events: {
+      Events: [
+        { EventID: 1, EventName: 'TurretKilled', EventTime: 941, TurretKilled: 'Turret_TChaos_L2_P3_2521511112_0_1073742026' },
+        { EventID: 2, EventName: 'TurretKilled', EventTime: 1006, TurretKilled: 'Turret_TOrder_L1_P3_1242677625_0_1073742037' },
+        { EventID: 3, EventName: 'TurretKilled', EventTime: 1080, TurretKilled: 'Turret_TChaos_L0_P3_511845594_0_1073742040' },
+        { EventID: 4, EventName: 'TurretKilled', EventTime: 1190, TurretKilled: 'Turret_TOrder_L2_P3_1509986696_0_1073741864' },
+        { EventID: 5, EventName: 'TurretKilled', EventTime: 1262, TurretKilled: 'Turret_TOrder_L1_P2_1225900006_0_1073741867' },
+      ],
+    },
+  };
+  const snap = buildGameMathSnapshot(s16Data, patchService);
+  assert.equal(snap.towerState.allyTowersStanding, 8);
+  assert.equal(snap.towerState.enemyTowersStanding, 9);
+  assert.equal(snap.towerState.byLane.TOP.enemyT1Alive, false);
+  assert.equal(snap.towerState.byLane.MIDDLE.allyT1Alive, false);
+  assert.equal(snap.towerState.byLane.MIDDLE.allyDown, 2);
+  assert.equal(snap.towerState.byLane.BOTTOM.allyT1Alive, false);
+  assert.equal(snap.towerState.byLane.BOTTOM.enemyT1Alive, false);
+});
+
+
+
+
+
+

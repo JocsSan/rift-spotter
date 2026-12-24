@@ -138,6 +138,7 @@ export interface LiveEvent {
   DragonType?: string;
   Stolen?: string;
   TurretKilled?: string;
+  InhibKilled?: string;
 }
 
 export interface LiveGameData {
@@ -332,6 +333,8 @@ export interface LiveTrackerContext {
   manualRoleOverride?: RoleOverride;
   inheritedLcuRole?: Role;
   backCount?: number;
+  /** Memoria de histéresis de la postura (se reinicia al cambiar de campeón o partida). */
+  stanceMemory?: StanceMemory;
 }
 
 export interface AllyGankWindow {
@@ -367,6 +370,16 @@ export interface PlaystyleStance {
   badge: string;
   headline: string;
   reason: string;
+  /** Puntaje crudo del modelo (positivo = favorable a agresivo). */
+  score?: number;
+}
+
+export interface StanceMemory {
+  championName: string;
+  mode: PlaystyleStance['mode'];
+  candidate: PlaystyleStance['mode'];
+  candidateSince: number;
+  lastGameTime: number;
 }
 
 export interface GlanceableTacticalPlan {
@@ -402,6 +415,8 @@ export interface BuildRouteStep {
   owned: boolean;
   isCurrentTarget: boolean;
   dynamicTag?: string;
+﻿  compReason?: string;
+  isCompAdapted?: boolean;
   statusNote?: string;
   isQuestEvolution?: boolean;
 }
@@ -414,6 +429,45 @@ export interface BuildAlternativeOption {
   badge: string;
   whenToBuy: string;
   replacesItemName?: string;
+}
+
+export interface ObjectiveTimerEntry {
+  id: string;
+  label: string;
+  icon: string;
+  status: 'UP' | 'SPAWNING_SOON' | 'COUNTDOWN' | 'ACTIVE_BUFF';
+  remainingSec: number;
+  formattedTime: string;
+  detail?: string;
+  tone: 'warn' | 'primary' | 'ok';
+}
+
+export interface BaronBuffState {
+  active: boolean;
+  remainingSec: number;
+  team: 'ORDER' | 'CHAOS' | 'UNKNOWN';
+  holders: string[];
+}
+
+export interface MatchupLevelPlan {
+  myChampion: string;
+  enemyChampion: string;
+  enemyIconUrl: string;
+  role: Role;
+  difficulty: 'FAVORABLE' | 'SKILL' | 'TOUGH';
+  difficultyBadge: string;
+  lv1to3: string;
+  lv6Spike: string;
+  firstItemSpike: string;
+  keyThreatTip: string;
+}
+
+export interface LobbyScoutEntry {
+  championName: string;
+  role: Role;
+  iconUrl: string;
+  threatLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  tags: string[];
 }
 
 export interface GameMathSnapshot {
@@ -441,6 +495,10 @@ export interface GameMathSnapshot {
   towerState: TowerStateSummary;
   dangerAlerts: DangerAlertCard[];
   gankRisk?: GankRiskAssessment;
+  objectiveTimers?: ObjectiveTimerEntry[];
+  baronBuff?: BaronBuffState | null;
+  matchupPlan?: MatchupLevelPlan | null;
+  lobbyScouting?: LobbyScoutEntry[];
   tacticalPlan: GlanceableTacticalPlan;
   skillPlan: SkillOrderPlan;
   buildRoute: BuildRouteStep[];
@@ -479,6 +537,11 @@ export interface CopilotAdviceResponse {
   patchVersion: string;
 }
 
+export interface DraftFactorBreakdown {
+  label: string;
+  deltaPct: number;
+}
+
 export interface DraftSuggestionEntry {
   name: string;
   iconUrl: string;
@@ -488,10 +551,21 @@ export interface DraftSuggestionEntry {
   badgeText: string;
   metaWinratePct: number;
   fitScorePct: number;
+  estimatedWinProbPct?: number;
+  factorBreakdown?: DraftFactorBreakdown[];
   personalSummary: string;
   tags: string[];
   shortWhy: string;
   reason: string;
+}
+
+export interface BanRecommendationEntry {
+  name: string;
+  iconUrl: string;
+  priority: 'HIGH' | 'MEDIUM';
+  reason: string;
+  counterWinRatePct?: number;
+  banRatePct?: number;
 }
 
 export interface DraftRecommendation {
@@ -499,6 +573,13 @@ export interface DraftRecommendation {
   dataSource?: string;
   archetypeLabel?: string;
   alerts: string[];
+  recommendedBans?: BanRecommendationEntry[];
+  teamScalingCurve?: {
+    early: number;
+    mid: number;
+    late: number;
+    label: string;
+  };
   teamDamageBalance: {
     adCount: number;
     apCount: number;

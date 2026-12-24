@@ -37,6 +37,8 @@ function createTcpForwarder(listenPort, resolveTargetPort, label) {
     }
 
     const upstream = net.createConnection({ host: '127.0.0.1', port: targetPort });
+    clientSocket.setNoDelay(true);
+    upstream.setNoDelay(true);
     clientSocket.pipe(upstream);
     upstream.pipe(clientSocket);
 
