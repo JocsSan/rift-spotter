@@ -494,52 +494,129 @@ export function computeBuildRoute(
   );
 
   const dynamicTagById = new Map<number, string>();
+  const compReasonById = new Map<number, string>();
+
+  const topAdNames = threatAnalysis.enemies
+    .filter((e) => e.damageProfile === 'AD')
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+  const topApNames = threatAnalysis.enemies
+    .filter((e) => e.damageProfile === 'AP')
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+  const tankNames = threatAnalysis.enemies
+    .filter((e) => e.isTank)
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+
+  const antiHealWhy = threatAnalysis.antiHealReason || 'Alta curación en el equipo rival.';
+  const antiShieldWhy = threatAnalysis.antiShieldReason || 'Escudos fuertes en el equipo rival.';
+  const antiAdWhy = topAdNames
+    ? `${threatAnalysis.adThreatPct}% daño físico rival (${topAdNames}).`
+    : `${threatAnalysis.adThreatPct}% daño físico en el equipo rival.`;
+  const antiApWhy = topApNames
+    ? `${threatAnalysis.apThreatPct}% daño mágico rival (${topApNames}).`
+    : `${threatAnalysis.apThreatPct}% daño mágico en el equipo rival.`;
+  const antiArmorWhy = tankNames
+    ? `Rivales acumulando Armadura (${tankNames}).`
+    : '2 o más rivales acumulando Armadura.';
+  const antiMrWhy = tankNames
+    ? `Rivales acumulando Resist. Mágica (${tankNames}).`
+    : '2 o más rivales acumulando Resist. Mágica.';
+
   if (threatAnalysis.needsAntiShield && plannedCorePool.includes(SERPENTS_FANG_ID)) {
     dynamicTagById.set(SERPENTS_FANG_ID, '🛡️ ANTI-ESCUDOS');
+    compReasonById.set(SERPENTS_FANG_ID, antiShieldWhy);
   }
-  const injectReactiveItem = (itemId: number, tagLabel: string, preferSlot: number) => {
+  const injectReactiveItem = (itemId: number, tagLabel: string, reason: string, preferSlot: number) => {
     if (!patchService.isValidItemId(itemId)) return;
     if (!isSupport && SUPPORT_ONLY_IDS.has(itemId)) return;
-    if (plannedCorePool.includes(itemId)) {
+    const existingIdx = plannedCorePool.indexOf(itemId);
+    if (existingIdx !== -1 && existingIdx < 5) {
       dynamicTagById.set(itemId, tagLabel);
+      compReasonById.set(itemId, reason);
       return;
     }
-    const existingWithoutSlot = plannedCorePool.filter((_, idx) => idx !== preferSlot);
+    if (existingIdx >= 5) {
+      plannedCorePool.splice(existingIdx, 1);
+    }
+    const visibleFive = plannedCorePool.slice(0, 5);
+    const existingWithoutSlot = visibleFive.filter((_, idx) => idx !== preferSlot);
     if (hasMutualExclusivityConflict(itemId, existingWithoutSlot, patchService)) return;
     // Never overwrite an item the player already owns!
-    const targetIdx = plannedCorePool.findIndex((id, idx) => idx >= preferSlot && !ownedIds.has(id));
+    const targetIdx = plannedCorePool.findIndex((id, idx) => idx >= preferSlot && idx < 5 && !ownedIds.has(id));
     if (targetIdx !== -1) {
       plannedCorePool[targetIdx] = itemId;
     } else if (plannedCorePool.length < 5) {
       plannedCorePool.push(itemId);
     }
     dynamicTagById.set(itemId, tagLabel);
+    compReasonById.set(itemId, reason);
   };
 
-  // Truly dynamic threat-reactive adaptation on unowned slots
-  if (threatAnalysis.needsAntiHeal && !plannedCorePool.some((id) => patchService.getItemById(id)?.isAntiHeal)) {
+  // Truly dynamic threat-reactive adaptation on the actual visible 5 core slots
+  const topFive = () => plannedCorePool.slice(0, 5);
+  if (threatAnalysis.needsAntiHeal && !topFive().some((id) => patchService.getItemById(id)?.isAntiHeal)) {
     const antiHealId = isSupport || isTank ? 3075 : isAp ? 3165 : myRole === 'BOTTOM' ? 3033 : 6609;
-    injectReactiveItem(antiHealId, '🩸 ANTI-CURA', 2);
+    injectReactiveItem(antiHealId, '🩸 ANTI-CURA', antiHealWhy, 2);
   }
-  if (!isSupport && threatAnalysis.apThreatPct >= 56 && !plannedCorePool.some((id) => patchService.getItemById(id)?.isMagicResist)) {
+  if (!isSupport && threatAnalysis.apThreatPct >= 56 && !topFive().some((id) => patchService.getItemById(id)?.isMagicResist)) {
     const mrId = isTank ? 4401 : isAp ? 3102 : 3156;
-    injectReactiveItem(mrId, '🛡️ ANTI-AP', 2);
+    injectReactiveItem(mrId, '🛡️ ANTI-AP', antiApWhy, 2);
   }
-  if (!isSupport && threatAnalysis.adThreatPct >= 62 && !plannedCorePool.some((id) => patchService.getItemById(id)?.isArmor)) {
+  if (!isSupport && threatAnalysis.adThreatPct >= 62 && !topFive().some((id) => patchService.getItemById(id)?.isArmor)) {
     const armorId = isTank ? 3075 : isAp ? 3157 : 6333;
-    injectReactiveItem(armorId, '🛡️ ANTI-AD', 2);
+    injectReactiveItem(armorId, '🛡️ ANTI-AD', antiAdWhy, 2);
   }
-  if (!isSupport && threatAnalysis.needsArmorPen && !isAp && !plannedCorePool.some((id) => patchService.getItemById(id)?.isArmorPen)) {
+  if (
+    !isSupport &&
+    !isTank &&
+    threatAnalysis.needsArmorPen &&
+    !isAp &&
+    !topFive().some((id) => patchService.getItemById(id)?.isArmorPen)
+  ) {
     const penId = myRole === 'BOTTOM' ? 3036 : 3071;
-    injectReactiveItem(penId, '🗡️ ANTI-TANQUE', 3);
+    injectReactiveItem(penId, '🗡️ ANTI-TANQUE', antiArmorWhy, 3);
   }
-  if (!isSupport && threatAnalysis.needsMagicPen && isAp && !plannedCorePool.some((id) => patchService.getItemById(id)?.isMagicPen)) {
-    injectReactiveItem(3135, '🔮 PEN. MÁGICA', 3);
+  if (!isSupport && !isTank && threatAnalysis.needsMagicPen && isAp && !topFive().some((id) => patchService.getItemById(id)?.isMagicPen)) {
+    injectReactiveItem(3135, '🔮 PEN. MÁGICA', antiMrWhy, 3);
+  }
+
+  // Also tag core items already in the build when they directly counter this match's composition
+  for (const id of plannedCorePool) {
+    if (dynamicTagById.has(id)) continue;
+    const item = patchService.getItemById(id);
+    if (!item) continue;
+    if (threatAnalysis.needsAntiHeal && item.isAntiHeal) {
+      dynamicTagById.set(id, '🩸 ANTI-CURA');
+      compReasonById.set(id, antiHealWhy);
+    } else if (!isSupport && threatAnalysis.needsArmorPen && !isAp && item.isArmorPen) {
+      dynamicTagById.set(id, '🗡️ ANTI-TANQUE');
+      compReasonById.set(id, antiArmorWhy);
+    } else if (!isSupport && threatAnalysis.needsMagicPen && isAp && item.isMagicPen) {
+      dynamicTagById.set(id, '🔮 PEN. MÁGICA');
+      compReasonById.set(id, antiMrWhy);
+    } else if (!isSupport && threatAnalysis.apThreatPct >= 52 && item.isMagicResist) {
+      dynamicTagById.set(id, '🛡️ ANTI-AP');
+      compReasonById.set(id, antiApWhy);
+    } else if (!isSupport && threatAnalysis.adThreatPct >= 58 && item.isArmor) {
+      dynamicTagById.set(id, '🛡️ ANTI-AD');
+      compReasonById.set(id, antiAdWhy);
+    }
   }
 
   const finalCore = deduplicateExclusiveItemList(plannedCorePool, [], patchService).slice(0, 5);
 
-  const rawSteps: Array<{ label: string; itemId: number; customOwned?: boolean; dynamicTag?: string }> = [];
+  const rawSteps: Array<{
+    label: string;
+    itemId: number;
+    customOwned?: boolean;
+    dynamicTag?: string;
+    compReason?: string;
+  }> = [];
   const realEquipment = getRealEquipmentItems(me.items);
   if (plan.starterIds[0]) {
     rawSteps.push({
@@ -549,33 +626,47 @@ export function computeBuildRoute(
     });
   }
   if (finalCore[0]) {
-    rawSteps.push({ label: '1.º Core', itemId: finalCore[0], dynamicTag: dynamicTagById.get(finalCore[0]) });
+    rawSteps.push({
+      label: '1.º Core',
+      itemId: finalCore[0],
+      dynamicTag: dynamicTagById.get(finalCore[0]),
+      compReason: compReasonById.get(finalCore[0]),
+    });
   }
   const effectiveBootsId = ownedBootsItem?.itemID ?? plan.bootsId;
   if (effectiveBootsId) {
+    const bootsAntiAp = effectiveBootsId === 3111 && threatAnalysis.apThreatPct >= 52;
+    const bootsAntiAd = effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 58;
     rawSteps.push({
       label: 'Botas',
       itemId: effectiveBootsId,
       customOwned: hasUpgradedBoots,
-      dynamicTag:
-        !hasUpgradedBoots && effectiveBootsId === 3111 && threatAnalysis.apThreatPct >= 54
-          ? '🛡️ ANTI-AP'
-          : !hasUpgradedBoots && effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 62
-            ? '🛡️ ANTI-AD'
-            : undefined,
+      dynamicTag: bootsAntiAp ? '🛡️ ANTI-AP' : bootsAntiAd ? '🛡️ ANTI-AD' : undefined,
+      compReason: bootsAntiAp ? antiApWhy : bootsAntiAd ? antiAdWhy : undefined,
     });
   }
   if (finalCore[1]) {
-    rawSteps.push({ label: '2.º Core', itemId: finalCore[1], dynamicTag: dynamicTagById.get(finalCore[1]) });
+    rawSteps.push({
+      label: '2.º Core',
+      itemId: finalCore[1],
+      dynamicTag: dynamicTagById.get(finalCore[1]),
+      compReason: compReasonById.get(finalCore[1]),
+    });
   }
   if (finalCore[2]) {
-    rawSteps.push({ label: '3.º Core', itemId: finalCore[2], dynamicTag: dynamicTagById.get(finalCore[2]) });
+    rawSteps.push({
+      label: '3.º Core',
+      itemId: finalCore[2],
+      dynamicTag: dynamicTagById.get(finalCore[2]),
+      compReason: compReasonById.get(finalCore[2]),
+    });
   }
   if (finalCore[3]) {
     rawSteps.push({
       label: dynamicTagById.get(finalCore[3]) ? '4.º Situac.' : '4.º Core',
       itemId: finalCore[3],
       dynamicTag: dynamicTagById.get(finalCore[3]),
+      compReason: compReasonById.get(finalCore[3]),
     });
   }
   if (finalCore[4]) {
@@ -583,6 +674,7 @@ export function computeBuildRoute(
       label: dynamicTagById.get(finalCore[4]) ? '5.º Situac.' : '5.º Late',
       itemId: finalCore[4],
       dynamicTag: dynamicTagById.get(finalCore[4]),
+      compReason: compReasonById.get(finalCore[4]),
     });
   }
 
@@ -604,7 +696,8 @@ export function computeBuildRoute(
       iconUrl: item.iconUrl,
       owned,
       isCurrentTarget,
-      ...(st.dynamicTag ? { dynamicTag: st.dynamicTag } : {}),
+      ...(st.dynamicTag ? { dynamicTag: st.dynamicTag, isCompAdapted: true } : {}),
+      ...(st.compReason ? { compReason: st.compReason } : {}),
     });
   }
 

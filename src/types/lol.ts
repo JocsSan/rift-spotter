@@ -398,6 +398,8 @@ export interface BuildRouteStep {
   owned: boolean;
   isCurrentTarget: boolean;
   dynamicTag?: string;
+  compReason?: string;
+  isCompAdapted?: boolean;
 }
 
 export interface ObjectiveTimerEntry {

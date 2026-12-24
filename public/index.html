@@ -347,7 +347,8 @@
 
               <section class="border-t border-linea py-3 md:border-0">
                 <h2 class="text-[17px] font-bold">Tus objetos, en orden</h2>
-                <ol id="buildList" class="mt-2 space-y-2"></ol>
+                <div id="buildCompSummary" class="mt-2"></div>
+                <ol id="buildList" class="mt-2.5 space-y-2"></ol>
                 <p id="buyHint" class="mt-2.5 text-sm text-suave"></p>
               </section>
 
@@ -438,7 +439,7 @@
     </section>
 
     <!-- Hidden legacy container kept for the visual flow/voice hooks -->
-    <script src="/app.js?v=40"></script>
+    <script src="/app.js?v=41"></script>
     <script>
       // Icons are rendered by Lucide; re-run after dynamic updates (see app.js refreshIcons()).
       window.addEventListener('load', () => window.lucide?.createIcons());

@@ -1117,31 +1117,109 @@ function renderEmlColumn(containerId, items) {
 function renderBuyNowAndBuild(snapshot) {
   const gold = snapshot.currentGold;
   const eml = snapshot.earlyMidLateBuild || { early: [], mid: [], late: [] };
-  const steps = [...(eml.early || []), ...(eml.mid || []), ...(eml.late || [])].slice(0, 5);
+  const steps = [...(eml.early || []), ...(eml.mid || []), ...(eml.late || [])].slice(0, 6);
+  const ta = snapshot.threatAnalysis;
+
+  const compEl = el('buildCompSummary');
+  if (compEl) {
+    if (ta) {
+      const reasons = [];
+      if (ta.needsAntiHeal && ta.antiHealReason) {
+        reasons.push({ tag: '🩸 Anti-cura', cls: 'text-peligro', text: ta.antiHealReason });
+      }
+      if (ta.needsAntiShield && ta.antiShieldReason) {
+        reasons.push({ tag: '🛡️ Anti-escudos', cls: 'text-oro', text: ta.antiShieldReason });
+      }
+      if (ta.adThreatPct >= 58) {
+        const adChamps = (ta.enemies || []).filter((e) => e.damageProfile === 'AD').slice(0, 2).map((e) => e.championName).join(', ');
+        reasons.push({
+          tag: `🛡️ ${ta.adThreatPct}% AD`,
+          cls: 'text-oro',
+          text: adChamps ? `Daño físico dominante (${adChamps}).` : 'Daño físico dominante rival.',
+        });
+      } else if (ta.apThreatPct >= 52) {
+        const apChamps = (ta.enemies || []).filter((e) => e.damageProfile === 'AP').slice(0, 2).map((e) => e.championName).join(', ');
+        reasons.push({
+          tag: `🛡️ ${ta.apThreatPct}% AP`,
+          cls: 'text-acento',
+          text: apChamps ? `Daño mágico dominante (${apChamps}).` : 'Daño mágico dominante rival.',
+        });
+      }
+      if (ta.needsArmorPen) {
+        reasons.push({ tag: '🗡️ Pen. Armadura', cls: 'text-oro', text: '2+ rivales acumulando Armadura.' });
+      }
+      if (ta.needsMagicPen) {
+        reasons.push({ tag: '🔮 Pen. Mágica', cls: 'text-acento', text: '2+ rivales acumulando Resist. Mágica.' });
+      }
+
+      const compCount = steps.filter((s) => s.isCompAdapted || s.dynamicTag).length;
+      compEl.innerHTML = `
+        <div class="rounded-lg border border-linea bg-panel p-2.5">
+          <div class="flex items-center justify-between gap-2 text-xs font-bold">
+            <span class="text-acento">POR COMPOSICIÓN RIVAL (${ta.adThreatPct}% AD · ${ta.apThreatPct}% AP)</span>
+            <span class="text-suave">${compCount} adaptado${compCount === 1 ? '' : 's'}</span>
+          </div>
+          ${
+            reasons.length > 0
+              ? `<ul class="mt-1.5 space-y-1 text-[13px] leading-snug">${reasons
+                  .map(
+                    (r) =>
+                      `<li><span class="font-bold ${r.cls}">${r.tag}:</span> <span class="text-suave">${r.text}</span></li>`,
+                  )
+                  .join('')}</ul>`
+              : '<p class="mt-1 text-[13px] text-suave">Composición rival balanceada: sigue tu build base sin desvíos urgentes.</p>'
+          }
+        </div>`;
+    } else {
+      compEl.innerHTML = '';
+    }
+  }
 
   el('buildList').innerHTML =
     steps
       .map((it) => {
         const owned = Boolean(it.owned);
         const target = Boolean(it.isCurrentTarget) && !owned;
-        const rowCls = target ? '-mx-2 bg-panel p-2' : '';
-        const imgCls = !owned && !target ? 'opacity-60' : '';
-        const note = owned
-          ? 'Ya la tienes'
+        const isComp = Boolean(it.isCompAdapted || it.dynamicTag);
+        const rowCls = target
+          ? '-mx-2 bg-panel p-2 border border-oro/40'
+          : isComp
+            ? '-mx-2 bg-panel/70 p-2 border border-acento/35'
+            : '';
+        const imgCls = !owned && !target && !isComp ? 'opacity-70' : '';
+        const badgeCls =
+          it.dynamicTag && it.dynamicTag.includes('CURA')
+            ? 'bg-peligro/15 text-peligro'
+            : 'bg-acento/15 text-acento';
+        const compBadge = isComp
+          ? `<span class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ${badgeCls}">POR COMP · ${it.dynamicTag || 'SITUACIONAL'}</span>`
+          : '';
+        const statusLine = owned
+          ? 'Ya lo tienes'
           : target
-            ? it.dynamicTag || `Tu siguiente objeto · ${it.goldTotal} de oro`
-            : it.dynamicTag || `${it.goldTotal} de oro`;
+            ? `Tu siguiente objeto · ${it.goldTotal} de oro`
+            : `${isComp ? 'Adaptado a esta partida' : 'Base de tu campeón'} · ${it.goldTotal} de oro`;
+        const whyLine = it.compReason
+          ? `<span class="block pt-0.5 text-[12px] leading-snug text-texto/85">Por qué: ${it.compReason}</span>`
+          : '';
         return `
-          <li class="flex items-center gap-3 rounded-lg ${rowCls}">
-            <img src="${it.iconUrl || ''}" alt="" class="size-10 rounded-md ${imgCls}" />
-            <p class="flex-1 text-[15px] leading-tight font-semibold">${it.name}<span class="block pt-0.5 text-[13px] font-medium ${target ? 'text-oro' : 'text-suave'}">${note}</span></p>
-            ${owned ? '<i data-lucide="check" width="18" height="18" stroke-width="3" class="text-acento" aria-label="Listo"></i>' : ''}
+          <li class="flex items-start gap-3 rounded-lg ${rowCls}">
+            <img src="${it.iconUrl || ''}" alt="" class="mt-0.5 size-10 shrink-0 rounded-md ${imgCls}" />
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[15px] leading-tight font-semibold">${it.name}</span>
+                ${compBadge}
+              </div>
+              <span class="block pt-0.5 text-[13px] font-medium ${target ? 'text-oro' : 'text-suave'}">${statusLine}</span>
+              ${whyLine}
+            </div>
+            ${owned ? '<i data-lucide="check" width="18" height="18" stroke-width="3" class="mt-1 shrink-0 text-acento" aria-label="Listo"></i>' : ''}
           </li>`;
       })
       .join('') || '<li class="text-sm text-suave">Sin ruta de build para tu rol aún.</li>';
 
   const first = (snapshot.candidateItems || [])[0];
-  el('buyHint').innerHTML = `Con tus ${gold} de oro: <b class="font-semibold text-texto">${first ? first.name : 'espera tu próxima compra'}</b>.`;
+  el('buyHint').innerHTML = `Con tus ${gold} de oro: <b class="font-semibold text-texto">${first ? first.name : 'espera tu próxima compra'}</b>${first?.reasonTag ? ` <span class="text-acento">(${first.reasonTag})</span>` : ''}.`;
 
   // "Cómo vas": cuatro lecturas reales del motor
   const ts = snapshot.towerState;
@@ -1721,8 +1799,8 @@ function renderCockpitAhora(m) {
               .map(
                 (it) => `
           <li class="flex items-center gap-2.5">
-            <img src="${it.iconUrl || ''}" alt="" class="size-11 rounded-md" />
-            <p class="min-w-0 text-[15px] leading-tight font-semibold">${it.name}<span class="block font-num text-lg leading-tight font-bold text-oro">${it.remainingCost}</span></p>
+            <img src="${it.iconUrl || ''}" alt="" class="size-11 shrink-0 rounded-md" />
+            <p class="min-w-0 text-[15px] leading-tight font-semibold">${it.name}<span class="block font-num text-lg leading-tight font-bold text-oro">${it.remainingCost}</span>${it.reasonTag ? `<span class="block truncate text-[11px] font-medium text-acento">${it.reasonTag}</span>` : ''}</p>
           </li>`,
               )
               .join('')
