@@ -1365,12 +1365,14 @@ function renderState(state) {
       }.`;
     }
 
-    el('csAlerts').innerHTML = (rec?.alerts || [])
-      .map(
-        (txt) =>
-          `<span class="badge ${txt.includes('⚠️') || txt.includes('🩸') ? 'badge-danger' : 'badge-cyan'}">${txt}</span>`,
-      )
-      .join('');
+    const alertBadges = (rec?.alerts || []).map(
+      (txt) =>
+        `<span class="badge ${txt.includes('⚠️') || txt.includes('🩸') ? 'badge-danger' : 'badge-cyan'}">${txt}</span>`,
+    );
+    if (rec?.teamScalingCurve?.label) {
+      alertBadges.push(`<span class="badge badge-gold">📈 ${rec.teamScalingCurve.label}</span>`);
+    }
+    el('csAlerts').innerHTML = alertBadges.join('');
 
     const bansCard = el('csBansCard');
     const bansList = el('csBansList');
@@ -1409,7 +1411,14 @@ function renderState(state) {
             : 'Jugado';
         const personalCls = masteryMatch && pick.category !== 'POOL_WARNING' ? 'good' : pick.category === 'POOL_WARNING' ? 'bad' : '';
         const tagsHtml = (pick.tags || []).map((t) => `<span class="draft-tag-chip">${t}</span>`).join('');
+        const factorsHtml = (pick.factorBreakdown || [])
+          .map(
+            (f) =>
+              `<span class="draft-tag-chip">${f.deltaPct >= 0 ? '+' : ''}${f.deltaPct}% ${f.label}</span>`,
+          )
+          .join('');
         const tierHtml = pick.tier ? `<span class="draft-tier-pill">${pick.tier}</span>` : '';
+        const winProbLabel = pick.estimatedWinProbPct ? `${pick.estimatedWinProbPct}%` : `${pick.fitScorePct}%`;
         return `
           <div class="draft-pick-card ${pick.category || 'PRIMARY'}">
             <div class="draft-portrait-wrap">
@@ -1427,15 +1436,15 @@ function renderState(state) {
                   <div class="draft-metric-val">${pick.metaWinratePct}%</div>
                 </div>
                 <div class="draft-metric-box ${synCls}">
-                  <div class="draft-metric-lbl">Sinergia</div>
-                  <div class="draft-metric-val">${pick.fitScorePct}%</div>
+                  <div class="draft-metric-lbl">${pick.estimatedWinProbPct ? 'Prob. Win' : 'Sinergia'}</div>
+                  <div class="draft-metric-val">${winProbLabel}</div>
                 </div>
                 <div class="draft-metric-box ${personalCls}">
                   <div class="draft-metric-lbl">Tu Cuenta</div>
                   <div class="draft-metric-val">${personalShort}</div>
                 </div>
               </div>
-              ${tagsHtml ? `<div class="draft-tags">${tagsHtml}</div>` : ''}
+              ${tagsHtml || factorsHtml ? `<div class="draft-tags">${tagsHtml}${factorsHtml}</div>` : ''}
               <div class="draft-why">${pick.shortWhy || pick.reason}</div>
             </div>
           </div>

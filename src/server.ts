@@ -5,7 +5,7 @@ import path from 'node:path';
 import QRCode from 'qrcode';
 import { WebSocket, WebSocketServer } from 'ws';
 import { config } from './config.js';
-import { analyzeDraftComposition, buildGameMathSnapshot, buildHomeDashboard } from './engine/mathEngine.js';
+import { analyzeChampionPool, analyzeDraftComposition, buildGameMathSnapshot, buildHomeDashboard } from './engine/mathEngine.js';
 import { AiOrchestratorService } from './services/aiOrchestrator.js';
 import { LcuConnectorService } from './services/lcuConnector.js';
 import { LiveClientMonitorService } from './services/liveClientMonitor.js';
@@ -523,6 +523,34 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
   app.get('/api/profile', (_req, res) => {
     res.json(profileStore.getProfile());
+  });
+
+  app.get('/api/pool-analysis', (_req, res) => {
+    const profile = profileStore.getProfile();
+    res.json({
+      championPool: profile.championPool,
+      analysis: analyzeChampionPool(profile.championPool, patchService),
+    });
+  });
+
+  app.post('/api/profile/pool', async (req, res) => {
+    const body = (req.body ?? {}) as { role?: string; champions?: string[] };
+    const role = String(body.role ?? '').toUpperCase().trim();
+    if (!['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'].includes(role) || !Array.isArray(body.champions)) {
+      res.status(400).json({ error: 'Rol o lista de campeones inválida.' });
+      return;
+    }
+    const clean = body.champions.map((c) => String(c).trim()).filter(Boolean).slice(0, 8);
+    const updated = await profileStore.save({
+      championPool: {
+        ...profileStore.getProfile().championPool,
+        [role]: clean,
+      },
+    });
+    res.json({
+      championPool: updated.championPool,
+      analysis: analyzeChampionPool(updated.championPool, patchService),
+    });
   });
 
   app.put('/api/profile', async (req, res) => {

@@ -482,6 +482,11 @@ export interface CopilotAdviceResponse {
   patchVersion: string;
 }
 
+export interface DraftFactorBreakdown {
+  label: string;
+  deltaPct: number;
+}
+
 export interface DraftSuggestionEntry {
   name: string;
   iconUrl: string;
@@ -491,6 +496,8 @@ export interface DraftSuggestionEntry {
   badgeText: string;
   metaWinratePct: number;
   fitScorePct: number;
+  estimatedWinProbPct?: number;
+  factorBreakdown?: DraftFactorBreakdown[];
   personalSummary: string;
   tags: string[];
   shortWhy: string;
@@ -512,6 +519,12 @@ export interface DraftRecommendation {
   archetypeLabel?: string;
   alerts: string[];
   recommendedBans?: BanRecommendationEntry[];
+  teamScalingCurve?: {
+    early: number;
+    mid: number;
+    late: number;
+    label: string;
+  };
   teamDamageBalance: {
     adCount: number;
     apCount: number;

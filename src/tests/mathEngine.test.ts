@@ -906,3 +906,31 @@ test('Quick Wins: recommendedBans prioritizes OP.GG weakCounters, adapts OP.GG r
   assert.ok(objectiveTimers.some((t) => t.id.startsWith('nexus_')));
 });
 
+test('Explainable Draft: computes teamScalingCurve, factorBreakdown/estimatedWinProbPct, and analyzeChampionPool gaps', async () => {
+  const patchService = new PatchSyncService();
+  const csDemo = getDemoScenario('champ_select_demo');
+  const draft = analyzeDraftComposition(csDemo.champSelect!, patchService);
+
+  assert.ok(draft.teamScalingCurve && typeof draft.teamScalingCurve.label === 'string');
+  const topPick = draft.suggestedChampions[0];
+  assert.ok(typeof topPick.estimatedWinProbPct === 'number' && topPick.estimatedWinProbPct >= 42);
+  assert.ok(Array.isArray(topPick.factorBreakdown));
+
+  const { analyzeChampionPool } = await import('../engine/mathEngine.js');
+  const report = analyzeChampionPool(
+    {
+      JUNGLE: ['Viego', 'Vi'], // AD only, no AP, no Tank
+      TOP: ['Ornn', 'Garen'],
+      MIDDLE: ['Ahri', 'Syndra'],
+      BOTTOM: ['Jinx', "Kai'Sa"],
+      UTILITY: ['Thresh', 'Lulu'],
+    },
+    patchService,
+  );
+  assert.equal(report.JUNGLE.hasAp, false);
+  assert.equal(report.JUNGLE.hasTank, false);
+  assert.ok(report.JUNGLE.gaps.some((g) => g.includes('AP')));
+  assert.ok(report.JUNGLE.gaps.some((g) => g.includes('Tanque')));
+});
+
+

@@ -13,6 +13,7 @@ import type {
   CopilotAdviceOption,
   CopilotAdviceResponse,
   DangerAlertCard,
+  DraftFactorBreakdown,
   DraftRecommendation,
   DraftSuggestionEntry,
   EnemyThreatEntry,
@@ -2669,6 +2670,9 @@ export function analyzeDraftComposition(
   let apCount = 0;
   let tankCount = 0;
   let hardCcCount = 0;
+  let earlyCount = 0;
+  let midCount = 0;
+  let lateCount = 0;
 
   const unavailableKeys = new Set<string>();
   const bannedNumericIds = new Set<number>([
@@ -2696,7 +2700,23 @@ export function analyzeDraftComposition(
     if (tags.damageProfile === 'AP' || tags.damageProfile === 'HYBRID') apCount++;
     if (tags.isTank) tankCount++;
     if (tags.hasHardCC) hardCcCount++;
+    if (tags.scaling === 'EARLY') earlyCount++;
+    else if (tags.scaling === 'LATE') lateCount++;
+    else midCount++;
   }
+
+  const teamScalingLabel =
+    lateCount >= 2
+      ? 'Escalado Late (juega por 2-3 ítems)'
+      : earlyCount >= 2
+        ? 'Tempo Early (busca snowball y objetivos)'
+        : 'Curva Mid-Game equilibrada';
+  const teamScalingCurve = {
+    early: earlyCount,
+    mid: midCount,
+    late: lateCount,
+    label: teamScalingLabel,
+  };
 
   const alerts: string[] = [];
   if (adCount >= 3 && apCount === 0) {
@@ -2743,37 +2763,71 @@ export function analyzeDraftComposition(
   const teamNeedsTank = tankCount === 0;
   const teamNeedsCc = hardCcCount <= 1;
 
+  const enemyVisibleNames = champSelect.theirTeam
+    .filter((s) => s.championId > 0 && s.championName && s.championName !== 'Sin elegir')
+    .map((s) => s.championName);
+  const enemyVisibleKeySet = new Set(enemyVisibleNames.map((n) => normKey(n)));
+
   const evaluated = candidates.map((meta) => {
     const opggEntry = opggService?.getChampionLaneMeta(meta.name, myRole);
     const metaWr = opggEntry?.winRatePct ?? meta.winrateByRole[myRole] ?? Object.values(meta.winrateByRole)[0] ?? 50.5;
     const personal = playerStats?.getChampionPersonalStats(meta.name);
+    const candBuild = opggService?.getChampionBuild(meta.name, myRole);
 
     let fit = 68;
     const fitReasons: string[] = [];
+    const factors: DraftFactorBreakdown[] = [];
 
     if (teamNeedsAp && (meta.damageProfile === 'AP' || meta.damageProfile === 'HYBRID')) {
       fit += 15;
       fitReasons.push('aporta el daño AP faltante');
+      factors.push({ label: 'Cubre daño AP', deltaPct: 2.0 });
     } else if (adCount >= 3 && meta.damageProfile === 'AD' && !meta.isTank) {
       fit -= 14;
       fitReasons.push('recarga aún más de AD al equipo');
+      factors.push({ label: 'Recarga AD', deltaPct: -2.2 });
     }
 
     if (teamNeedsAd && meta.damageProfile === 'AD') {
       fit += 14;
       fitReasons.push('balancea con daño físico AD');
+      factors.push({ label: 'Balancea AD', deltaPct: 1.8 });
     }
     if (teamNeedsTank && meta.isTank) {
       fit += 14;
       fitReasons.push('cubre la falta de Frontline/Tanque');
+      factors.push({ label: 'Aporta Frontline', deltaPct: 1.9 });
     }
     if (teamNeedsCc && meta.hasHardCC) {
       fit += 8;
       fitReasons.push('añade CC duro');
+      factors.push({ label: 'Aporta CC duro', deltaPct: 1.1 });
     }
     if (enemyTankCount >= 2 && (meta.key === 'urgot' || meta.key === 'mordekaiser' || meta.key === 'viego' || meta.key === 'brand' || meta.key === 'gwen')) {
       fit += 9;
       fitReasons.push('fuerte derritiendo tanques');
+      factors.push({ label: 'Anti-Tanques', deltaPct: 1.4 });
+    }
+
+    // Real OP.GG counter check against visible enemy team
+    for (const wc of candBuild?.weakCounters ?? []) {
+      if (enemyVisibleKeySet.has(normKey(wc.championName))) {
+        const penalty = wc.counterWinRatePct >= 53 ? -3.0 : -2.0;
+        fit -= 12;
+        fitReasons.push(`countereado por ${wc.championName}`);
+        factors.push({ label: `Counter: ${wc.championName}`, deltaPct: penalty });
+        break;
+      }
+    }
+
+    // Scaling balance check
+    const candTags = patchService.getChampionTags(meta.name);
+    if (lateCount === 0 && candTags.scaling === 'LATE') {
+      fit += 5;
+      factors.push({ label: 'Escalado Late', deltaPct: 0.9 });
+    } else if (earlyCount === 0 && candTags.scaling === 'EARLY') {
+      fit += 4;
+      factors.push({ label: 'Presión Early', deltaPct: 0.7 });
     }
 
     fit += Math.round((metaWr - 50) * 4);
@@ -2800,6 +2854,19 @@ export function analyzeDraftComposition(
         (personalWr !== null && recentGames >= 2 ? (personalWr - 50) * 0.25 : 0)
       : 0;
 
+    if (personal && personal.masteryLevel >= 5) {
+      factors.push({ label: `Confort M${personal.masteryLevel}`, deltaPct: 1.4 });
+    }
+    if (personalWr !== null && recentGames >= 3) {
+      const wrDelta = Number((((personalWr - 50) / 10) * 0.8).toFixed(1));
+      if (Math.abs(wrDelta) >= 0.4) {
+        factors.push({ label: `Tu WR (${personalWr}%)`, deltaPct: wrDelta });
+      }
+    }
+
+    const deltaSum = factors.reduce((acc, f) => acc + f.deltaPct, 0);
+    const estimatedWinProbPct = Number(Math.max(42, Math.min(64, metaWr + deltaSum)).toFixed(1));
+
     const isRiskyPersonal =
       playedExperience &&
       ((recentGames >= 2 && personalWr !== null && personalWr < 45) || metaWr < 49.5 || fitScorePct <= 56);
@@ -2809,6 +2876,8 @@ export function analyzeDraftComposition(
       metaWr,
       fitScorePct,
       fitReasons,
+      factors: factors.slice(0, 4),
+      estimatedWinProbPct,
       personal,
       playedExperience,
       personalWr,
@@ -2867,6 +2936,8 @@ export function analyzeDraftComposition(
       badgeText: `⭐ Tu Confort + Meta · ${bestPersonal.metaWr}% WR Parche · ${bestPersonal.fitScorePct}% Sinergia`,
       metaWinratePct: bestPersonal.metaWr,
       fitScorePct: bestPersonal.fitScorePct,
+      estimatedWinProbPct: bestPersonal.estimatedWinProbPct,
+      factorBreakdown: bestPersonal.factors,
       personalSummary: bestPersonal.personalSummary,
       tags: buildPickTags(bestPersonal),
       shortWhy: `Tu opción más segura${whyFit}.`,
@@ -2891,6 +2962,8 @@ export function analyzeDraftComposition(
       badgeText: `🔥 Top Meta (${bestMeta.meta.tier}) · ${bestMeta.metaWr}% WR Parche · ${bestMeta.fitScorePct}% Sinergia`,
       metaWinratePct: bestMeta.metaWr,
       fitScorePct: bestMeta.fitScorePct,
+      estimatedWinProbPct: bestMeta.estimatedWinProbPct,
+      factorBreakdown: bestMeta.factors,
       personalSummary: bestMeta.personalSummary,
       tags: buildPickTags(bestMeta),
       shortWhy: `Mejor WR del parche (${whyFit}).`,
@@ -2996,6 +3069,8 @@ export function analyzeDraftComposition(
       badgeText: `⚠️ Ojo en tu Pool · ${riskyInPool.metaWr}% WR Parche · ${riskyInPool.fitScorePct}% Sinergia`,
       metaWinratePct: riskyInPool.metaWr,
       fitScorePct: riskyInPool.fitScorePct,
+      estimatedWinProbPct: riskyInPool.estimatedWinProbPct,
+      factorBreakdown: riskyInPool.factors,
       personalSummary: riskyInPool.personalSummary,
       tags: buildPickTags(riskyInPool, true),
       shortWhy: `Arriesgado hoy: ${lowPersonalMsg}.`,
@@ -3093,6 +3168,7 @@ export function analyzeDraftComposition(
     archetypeLabel: setup.archetypeLabel,
     alerts,
     recommendedBans,
+    teamScalingCurve,
     teamDamageBalance: { adCount, apCount, tankCount, hardCcCount },
     suggestedChampions,
     recommendedRunePage: setup.runePage,
@@ -3100,6 +3176,67 @@ export function analyzeDraftComposition(
     skillPlan,
     recommendedItemSet: setup.itemSet,
   };
+}
+
+export interface RolePoolGapReport {
+  role: Role;
+  champions: string[];
+  hasAp: boolean;
+  hasAd: boolean;
+  hasTank: boolean;
+  hasHardCc: boolean;
+  hasLateScaling: boolean;
+  gaps: string[];
+  scorePct: number;
+}
+
+export function analyzeChampionPool(
+  pool: Record<string, string[]>,
+  patchService: PatchSyncService,
+): Record<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY', RolePoolGapReport> {
+  const roles: Array<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY'> = [
+    'TOP',
+    'JUNGLE',
+    'MIDDLE',
+    'BOTTOM',
+    'UTILITY',
+  ];
+  const result = {} as Record<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY', RolePoolGapReport>;
+
+  for (const role of roles) {
+    const champs = (pool[role] ?? []).filter(Boolean);
+    const tagsList = champs.map((c) => patchService.getChampionTags(c));
+    const hasAp = tagsList.some((t) => t.damageProfile === 'AP' || t.damageProfile === 'HYBRID');
+    const hasAd = tagsList.some((t) => t.damageProfile === 'AD' || t.damageProfile === 'HYBRID');
+    const hasTank = tagsList.some((t) => t.isTank);
+    const hasHardCc = tagsList.some((t) => t.hasHardCC);
+    const hasLateScaling = tagsList.some((t) => t.scaling === 'LATE');
+
+    const gaps: string[] = [];
+    if (champs.length < 2) gaps.push('Añade al menos 2-3 campeones para evitar bans/picks robados.');
+    if (!hasAp && role !== 'BOTTOM') gaps.push('Falta un campeón de daño AP para balancear equipos full AD.');
+    if (!hasAd && role !== 'UTILITY') gaps.push('Falta un campeón de daño AD.');
+    if (!hasTank && (role === 'TOP' || role === 'JUNGLE' || role === 'UTILITY')) {
+      gaps.push('Falta un Tanque / Frontline con engage.');
+    }
+    if (!hasHardCc && role !== 'BOTTOM') gaps.push('Falta un pick con CC duro.');
+    if (!hasLateScaling) gaps.push('Sin pick de escalado Late.');
+
+    const scorePct = Math.max(25, Math.min(100, 100 - gaps.length * 16));
+    result[role] = {
+      role,
+      champions: champs,
+      hasAp,
+      hasAd,
+      hasTank,
+      hasHardCc,
+      hasLateScaling,
+      gaps,
+      scorePct,
+    };
+  }
+
+  return result;
 }
 
 export function computeTierFromWr(wr: number, baseTier?: 'S' | 'A' | 'B'): 'S+' | 'S' | 'A' | 'B' {
