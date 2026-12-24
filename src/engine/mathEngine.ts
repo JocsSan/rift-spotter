@@ -42,16 +42,63 @@ import type {
   ThreatAnalysis,
   TowerStateSummary,
 } from '../types/lol.js';
-import { buildChampionRuneAndItemSetup, getOrderedChampionBuildPlan } from './runeAndBuildBuilder.js';
+import {
+  buildChampionRuneAndItemSetup,
+  getOrderedChampionBuildPlan,
+  recommendSupportQuestEvolution,
+} from './runeAndBuildBuilder.js';
 import { buildSkillOrderPlan } from './skillOrderBuilder.js';
 
 const ROLES_ORDER: Role[] = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
 const JUNGLE_STARTER_IDS = new Set([1101, 1102, 1103]);
 const SUPPORT_STARTER_IDS = new Set([3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877]);
+const SUPPORT_FINAL_EVOLUTION_IDS = new Set([3869, 3870, 3871, 3876, 3877]);
+const BURST_ASSASSIN_CHAMPS = new Set([
+  'zed', 'talon', 'khazix', 'rengar', 'evelynn', 'fizz', 'leblanc', 'qiyana',
+  'katarina', 'akali', 'kayn', 'naafiri', 'ekko', 'nocturne', 'diana', 'shaco', 'pyke',
+]);
+const SUPPORT_PEEL_KEY_MAP: Record<string, SkillKey> = {
+  maokai: 'Q',
+  nautilus: 'Q',
+  morgana: 'Q',
+  lux: 'Q',
+  bard: 'Q',
+  bardo: 'Q',
+  zyra: 'E',
+  nami: 'Q',
+  alistar: 'Q',
+  rell: 'Q',
+  braum: 'Q',
+  blitzcrank: 'Q',
+  pyke: 'Q',
+  janna: 'Q',
+  karma: 'Q',
+  lulu: 'W',
+  renata: 'W',
+  renataglasc: 'W',
+  rakan: 'W',
+  milio: 'W',
+  tahmkench: 'W',
+};
 const SUPPORT_ONLY_IDS = new Set([
   3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877,
-  3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6617, 6620, 6621,
+  3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6617, 6620, 6621, 2524,
 ]);
+
+function isEnemyBurstHighForSupport(threatAnalysis: ThreatAnalysis, me: LivePlayer): boolean {
+  let burstCount = 0;
+  for (const enemy of threatAnalysis.enemies) {
+    const key = normKey(enemy.championName);
+    if (BURST_ASSASSIN_CHAMPS.has(key)) {
+      burstCount += 1;
+      if (enemy.kills >= 3) return true;
+    }
+  }
+  if (burstCount >= 2) return true;
+  const top = threatAnalysis.topEnemyThreats[0];
+  if (top && top.kills >= 4 && me.scores.deaths >= 2) return true;
+  return false;
+}
 
 const LIFESTEAL_OR_HEAL_ITEM_IDS = new Set([3153, 3074, 3072, 6610, 3065, 6617, 3107, 3115, 3152, 6630]);
 const CRIT_ITEM_IDS = new Set([3031, 6676, 3508, 3036, 3033, 3085, 3046, 3094, 6673, 6675, 3032]);
@@ -928,7 +975,16 @@ export function computeBuildRoute(
   }
   const finalCore = dedupedCore.slice(0, targetCoreCount);
 
-  const rawSteps: Array<{ label: string; itemId: number; customOwned?: boolean; dynamicTag?: string }> = [];
+  const rawSteps: Array<{
+    label: string;
+    itemId: number;
+    customOwned?: boolean;
+    dynamicTag?: string;
+    statusNote?: string;
+    isQuestEvolution?: boolean;
+    skipAsCurrentTarget?: boolean;
+    forceCurrentTarget?: boolean;
+  }> = [];
   if (plan.starterIds[0]) {
     rawSteps.push({
       label: 'Inicio',
@@ -949,12 +1005,60 @@ export function computeBuildRoute(
         : undefined;
 
   if (isSupport) {
-    rawSteps.push({
-      label: 'Soporte',
-      itemId: ownedSupportQuestItem?.itemID ?? 3865,
-      customOwned: Boolean(ownedSupportQuestItem),
-      dynamicTag: ownedSupportQuestItem && ownedSupportQuestItem.itemID >= 3869 ? '✨ EVOLUCIONADO' : undefined,
-    });
+    const isBehindOrDying = me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills;
+    const evo = recommendSupportQuestEvolution(
+      {
+        championName: me.championName,
+        enemyBurstThreat: isEnemyBurstHighForSupport(threatAnalysis, me),
+        isBehindOrDying,
+        existingItemIds: [...ownedIds, ...finalCore],
+      },
+      patchService,
+    );
+
+    if (ownedSupportQuestItem && SUPPORT_FINAL_EVOLUTION_IDS.has(ownedSupportQuestItem.itemID)) {
+      // State D: Already evolved (3869..3877)
+      rawSteps.push({
+        label: 'Soporte',
+        itemId: ownedSupportQuestItem.itemID,
+        customOwned: true,
+        isQuestEvolution: true,
+        dynamicTag: '✨ EVOLUCIONADO',
+      });
+    } else if (ownedSupportQuestItem?.itemID === 3867) {
+      // State C: Bounty of Worlds ready to evolve RIGHT NOW for free!
+      rawSteps.push({
+        label: 'Soporte',
+        itemId: evo.primaryId,
+        customOwned: false,
+        isQuestEvolution: true,
+        forceCurrentTarget: true,
+        statusNote: '⚡ ¡ELIGE YA (GRATIS)!',
+        dynamicTag: '🎯 EVOLUCIÓN LISTA',
+      });
+    } else if (ownedSupportQuestItem?.itemID === 3865 || ownedSupportQuestItem?.itemID === 3866) {
+      // State B: Charging quest — show target evolution without stealing ARMANDO or shop gold!
+      rawSteps.push({
+        label: 'Soporte',
+        itemId: evo.primaryId,
+        customOwned: false,
+        isQuestEvolution: true,
+        skipAsCurrentTarget: true,
+        statusNote: ownedSupportQuestItem.itemID === 3866 ? '⏳ Evoluciona de Brújula' : '⏳ Evoluciona de Mapamundi',
+        dynamicTag: '🎯 ELIGE AL 800G',
+      });
+    } else {
+      // State A: Level 1, no Support Quest item yet
+      rawSteps.push({
+        label: 'Soporte',
+        itemId: evo.primaryId,
+        customOwned: false,
+        isQuestEvolution: true,
+        skipAsCurrentTarget: true,
+        statusNote: 'Evolución de Mapamundi',
+        dynamicTag: '🎯 META EVOLUCIÓN',
+      });
+    }
     if (effectiveBootsId) {
       rawSteps.push({
         label: 'Botas',
@@ -1027,8 +1131,10 @@ export function computeBuildRoute(
     const item = patchService.getItemById(st.itemId);
     if (!item) continue;
     const owned = st.customOwned ?? ownedIds.has(item.id);
-    const isCurrentTarget = !owned && !markedTarget;
-    if (isCurrentTarget) markedTarget = true;
+    const isCurrentTarget = Boolean(
+      st.forceCurrentTarget || (!owned && !st.skipAsCurrentTarget && !markedTarget),
+    );
+    if (isCurrentTarget && !st.forceCurrentTarget) markedTarget = true;
 
     steps.push({
       stepLabel: st.label,
@@ -1039,6 +1145,8 @@ export function computeBuildRoute(
       owned,
       isCurrentTarget,
       ...(st.dynamicTag ? { dynamicTag: st.dynamicTag } : {}),
+      ...(st.statusNote ? { statusNote: st.statusNote } : {}),
+      ...(st.isQuestEvolution ? { isQuestEvolution: true } : {}),
     });
   }
 
@@ -1161,6 +1269,43 @@ export function computeCandidateItems(
     pushCandidate(2003, 'Consumible Inicial (50g)', 95, { isComponent: true, allowDuplicateCheckBypass: true });
   }
 
+  // 1b. Support Quest Evolution Ready (3867 Bounty of Worlds -> Free 0g pick!) or Missed World Atlas (3865)
+  if (isSupport) {
+    if (ownedIds.has(3867)) {
+      const evo = recommendSupportQuestEvolution(
+        {
+          championName: me.championName,
+          enemyBurstThreat: isEnemyBurstHighForSupport(threatAnalysis, me),
+          isBehindOrDying: me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills,
+          existingItemIds: ownedIds,
+        },
+        patchService,
+      );
+      const evoItem = patchService.getItemById(evo.primaryId);
+      if (evoItem && !addedIds.has(evoItem.id)) {
+        addedIds.add(evoItem.id);
+        results.push({
+          itemId: evoItem.id,
+          name: evoItem.name,
+          goldTotal: 0,
+          remainingCost: 0,
+          canAffordNow: true,
+          isComponent: false,
+          reasonTag: '⚡ ¡Elige Evolución Gratis (0g)!',
+          plaintext: evo.primaryReason,
+          iconUrl: evoItem.iconUrl,
+          priorityScore: 150 + 35,
+        });
+      }
+    } else if (
+      !nonTrinket.some((i) => SUPPORT_STARTER_IDS.has(i.itemID)) &&
+      mainSlots.length < 6 &&
+      liveData.gameData.gameTime >= 150
+    ) {
+      pushCandidate(3865, 'Compra Obligatoria Soporte (400g)', 110, { allowDuplicateCheckBypass: true });
+    }
+  }
+
   // 2. Urgent Cheap 800g Anti-Heal Component if enemy healing is out of control
   if (threatAnalysis.needsAntiHeal && !hasAntiHeal && liveData.gameData.gameTime >= 120) {
     const cheapAntiHealId = isApUser ? 3916 : isTankUser || isSupport ? 3076 : 3123;
@@ -1168,7 +1313,7 @@ export function computeCandidateItems(
   }
 
   // 3. Current Target Item in Build Route + its Affordable Recipe Components (300g - 1300g)!
-  const unownedSteps = route.filter((s) => !s.owned && s.stepLabel !== 'Inicio');
+  const unownedSteps = route.filter((s) => !s.owned && s.stepLabel !== 'Inicio' && !s.isQuestEvolution);
   const currentStep = unownedSteps[0];
   const nextStep = unownedSteps[1];
 
@@ -1497,6 +1642,34 @@ export function computeBuildAlternatives(params: {
       replacesItemName: familyStep?.name ?? defaultReplaceTarget,
     });
   };
+
+  // 0. Support Quest Evolution alternative (only BEFORE the player picks their evolution!)
+  if (isSupport && !Array.from(ownedIds).some((id) => SUPPORT_FINAL_EVOLUTION_IDS.has(id))) {
+    const isBehindOrDying = me.scores.deaths >= 3 && me.scores.deaths > me.scores.kills;
+    const evo = recommendSupportQuestEvolution(
+      {
+        championName: me.championName,
+        enemyBurstThreat: isEnemyBurstHighForSupport(threatAnalysis, me),
+        isBehindOrDying,
+        existingItemIds: [...ownedIds, ...plannedIds],
+      },
+      patchService,
+    );
+    const altEvoItem = patchService.getItemById(evo.alternateId);
+    const primaryEvoItem = patchService.getItemById(evo.primaryId);
+    if (altEvoItem && !addedAltIds.has(altEvoItem.id) && !ownedIds.has(altEvoItem.id)) {
+      addedAltIds.add(altEvoItem.id);
+      alts.push({
+        itemId: altEvoItem.id,
+        name: altEvoItem.name,
+        goldTotal: 0,
+        iconUrl: altEvoItem.iconUrl,
+        badge: evo.alternateBadge,
+        whenToBuy: evo.alternateReason,
+        replacesItemName: primaryEvoItem?.name,
+      });
+    }
+  }
 
   // 1. Hyper-reactive counter to an enemy pivoting off-meta (e.g. AP Malphite, Hybrid Volibear, AD Sion)
   const offMetaEnemies = threatAnalysis.enemies.filter((e) => e.isOffMetaBuild);
@@ -2200,6 +2373,7 @@ export function computeGlanceableTacticalPlan(params: {
   const combos: TacticalComboCard[] = [];
   if (myRole === 'UTILITY') {
     const adcAlly = laneDeltas.find((l) => l.role === 'BOTTOM')?.allyChampion ?? 'tu carry';
+    const peelKey: SkillKey = SUPPORT_PEEL_KEY_MAP[normKey(me.championName)] ?? 'E';
     flowSteps.push(
       {
         step: '2. MAPA',
@@ -2213,7 +2387,7 @@ export function computeGlanceableTacticalPlan(params: {
         title: `PEEL A ${adcAlly.slice(0, 6).toUpperCase()}`,
         sub: topThreat ? `Corta a ${topThreat.championName}` : 'Protege backline',
         tone: 'ok',
-        spellKey: 'E',
+        spellKey: peelKey,
       },
     );
     combos.push(
@@ -2226,7 +2400,7 @@ export function computeGlanceableTacticalPlan(params: {
       {
         triggerChampIconUrl: topThreat?.championIconUrl ?? oppIconUrl,
         trigger: topThreat ? `Si ${topThreat.championName} entra` : 'Si saltan a tu carry',
-        actionSpellKey: 'E',
+        actionSpellKey: peelKey,
         actionText: 'Guarda CC para cortar entrada',
       },
     );

@@ -962,7 +962,7 @@ function renderEmlColumn(containerId, items) {
   el(containerId).innerHTML = (items || [])
     .map((it) => {
       const cls = it.owned ? 'owned' : it.isCurrentTarget ? 'target' : '';
-      const note = it.owned ? '✓ LISTO' : it.isCurrentTarget ? '👉 ARMANDO' : `${it.goldTotal}g`;
+      const note = it.statusNote ? it.statusNote : it.owned ? '✓ LISTO' : it.isCurrentTarget ? '👉 ARMANDO' : `${it.goldTotal}g`;
       const tagHtml = it.dynamicTag ? `<div class="eml-item-tag">${it.dynamicTag}</div>` : '';
       return `
         <div class="eml-item ${cls}">
@@ -989,7 +989,7 @@ function renderBuyNowAndBuild(snapshot) {
   el('buyNowGrid').innerHTML = topTwo
     .map((item) => {
       const price = typeof item.remainingCost === 'number' ? item.remainingCost : item.goldTotal;
-      const costText = item.canAffordNow ? `${price}g` : `Faltan ${Math.max(0, price - gold)}g`;
+      const costText = item.canAffordNow ? (price === 0 ? 'GRATIS' : `${price}g`) : `Faltan ${Math.max(0, price - gold)}g`;
       return `
         <div class="buy-card ${item.canAffordNow ? 'ready' : ''}">
           <img src="${item.iconUrl}" alt="${item.name}" class="buy-card-img" />
@@ -1024,12 +1024,13 @@ function renderBuyNowAndBuild(snapshot) {
       altList.innerHTML = alts
         .map((alt) => {
           const replaceTxt = alt.replacesItemName ? ` (en vez de ${alt.replacesItemName})` : '';
+          const altCostTxt = alt.goldTotal === 0 ? 'Gratis (Misión)' : `${alt.goldTotal}g`;
           return `
             <div class="build-alt-card">
               <img src="${alt.iconUrl}" alt="${alt.name}" class="build-alt-img" />
               <div style="min-width:0;flex:1;">
                 <div class="build-alt-top">
-                  <span class="build-alt-name">${alt.name} · ${alt.goldTotal}g</span>
+                  <span class="build-alt-name">${alt.name} · ${altCostTxt}</span>
                   <span class="build-alt-badge">${alt.badge}</span>
                 </div>
                 <div class="build-alt-why">${alt.whenToBuy}${replaceTxt}</div>

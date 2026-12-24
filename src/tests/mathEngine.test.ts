@@ -13,7 +13,11 @@ import {
   isPlayerFullBuild,
   resolveTeamRoles,
 } from '../engine/mathEngine.js';
-import { buildChampionRuneAndItemSetup, getOrderedChampionBuildPlan } from '../engine/runeAndBuildBuilder.js';
+import {
+  buildChampionRuneAndItemSetup,
+  getOrderedChampionBuildPlan,
+  recommendSupportQuestEvolution,
+} from '../engine/runeAndBuildBuilder.js';
 import { buildSkillOrderPlan } from '../engine/skillOrderBuilder.js';
 import { getDemoScenario } from '../services/mockScenarios.js';
 import { parseOpggConstructorText } from '../services/opggMetaService.js';
@@ -1821,4 +1825,218 @@ test('ADC (BOTTOM) Season 2026 7th-slot route adds a 6th legendary until all 6 m
   const snapSix = buildGameMathSnapshot(jinxSix, s26Patch);
   assert.equal(snapSix.candidateItems.length, 1);
   assert.equal(snapSix.candidateItems[0].itemId, 2140, 'Full 7-slot ADC must get ONLY Elixir de Furia (2140)');
+});
+
+test('Maokai Support holding Mapamundi (3865) shows Solstice Sleigh (3876), recommends Boots not 400g evo, offers 3869 alt, and uses [Q] peel', () => {
+  const s26Patch = new PatchSyncService();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const maokaiEarly: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 180 },
+    activePlayer: { ...base.activePlayer, currentGold: 85, level: 2, summonerName: 'Mao', riotIdGameName: 'Mao' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Mao',
+        riotIdGameName: 'Mao',
+        championName: 'Maokai',
+        position: 'UTILITY',
+        level: 2,
+        scores: { kills: 0, deaths: 0, assists: 0, creepScore: 2, wardScore: 4 },
+        items: [mkLiveItem(3865, 'Mapamundi', 0, 400), mkLiveItem(3340, 'Centinela Invisible', 6, 0)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Lux',
+        riotIdGameName: 'Lux',
+        championName: 'Lux',
+        position: 'UTILITY',
+        level: 2,
+        scores: { kills: 0, deaths: 0, assists: 0, creepScore: 1, wardScore: 2 },
+        items: [mkLiveItem(3865, 'Mapamundi', 0, 400)],
+      },
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(maokaiEarly, s26Patch);
+  const earlyCard1 = snap.earlyMidLateBuild.early[0];
+  assert.equal(earlyCard1.itemId, 3876, 'Maokai Support holding Mapamundi must preview Solstice Sleigh (3876)');
+  assert.equal(earlyCard1.owned, false);
+  assert.equal(earlyCard1.isCurrentTarget, false, 'Charging quest must NOT steal ARMANDO from Boots');
+  assert.match(earlyCard1.statusNote ?? '', /Mapamundi/i);
+  assert.equal(earlyCard1.dynamicTag, '🎯 ELIGE AL 800G');
+
+  // Buy box must recommend Boots (1001 or upgraded boots), NEVER asking to spend 400g on 3876!
+  assert.equal(snap.candidateItems.some((c) => c.itemId === 3876), false, 'Must NOT ask to buy 3876 while charging 3865');
+  assert.ok(
+    snap.candidateItems.some((c) => c.itemId === 1001 || s26Patch.getItemById(c.itemId)?.isBoots),
+    'Buy box should point straight to Boots',
+  );
+
+  // Alternatives must offer Celestial Opposition (3869) replacing Solstice Sleigh
+  const altEvo = (snap.buildAlternatives ?? []).find((a) => a.itemId === 3869);
+  assert.ok(altEvo, 'Should offer Celestial Opposition (3869) as alternate evolution');
+  assert.equal(altEvo.goldTotal, 0);
+  assert.match(altEvo.replacesItemName ?? '', /Trineo/i);
+
+  // Support peel combo for Maokai must use Q (NOT E sapling!)
+  const peelCombo = (snap.tacticalPlan.combos ?? []).find((c) => /Guarda CC/i.test(c.actionText));
+  assert.ok(peelCombo);
+  assert.equal(peelCombo.actionSpellKey, 'Q', 'Maokai peel CC key must be Q, not E');
+});
+
+test('Maokai Support vs fed assassins (Zed 5/0, Khazix 4/1) pivots primary evolution to Celestial Opposition (3869)', () => {
+  const s26Patch = new PatchSyncService();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const maokaiVsAssassins: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 650 },
+    activePlayer: { ...base.activePlayer, currentGold: 300, level: 7, summonerName: 'Mao', riotIdGameName: 'Mao' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Mao',
+        riotIdGameName: 'Mao',
+        championName: 'Maokai',
+        position: 'UTILITY',
+        level: 7,
+        scores: { kills: 0, deaths: 2, assists: 3, creepScore: 10, wardScore: 18 },
+        items: [mkLiveItem(3866, 'Brújula Rúnica', 0, 400), mkLiveItem(3340, 'Centinela Invisible', 6, 0)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Zed',
+        riotIdGameName: 'Zed',
+        championName: 'Zed',
+        position: 'MIDDLE',
+        level: 9,
+        scores: { kills: 5, deaths: 0, assists: 2, creepScore: 100, wardScore: 6 },
+        items: [mkLiveItem(6692, 'Eclipse', 0, 2900)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Kha',
+        riotIdGameName: 'Kha',
+        championName: 'Khazix',
+        position: 'JUNGLE',
+        level: 8,
+        scores: { kills: 4, deaths: 1, assists: 2, creepScore: 80, wardScore: 10 },
+        items: [mkLiveItem(6692, 'Eclipse', 0, 2900)],
+      },
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(maokaiVsAssassins, s26Patch);
+  assert.equal(snap.earlyMidLateBuild.early[0].itemId, 3869, 'High burst threat must pivot Maokai to Celestial Opposition (3869)');
+  assert.match(snap.earlyMidLateBuild.early[0].statusNote ?? '', /Brújula/i);
+  assert.ok((snap.buildAlternatives ?? []).some((a) => a.itemId === 3876), 'Alternate evolution should pivot to Solstice Sleigh (3876)');
+});
+
+test('Maokai Support holding Bounty of Worlds (3867) highlights FREE (0g) evolution at #1 in buy box and EARLY', () => {
+  const s26Patch = new PatchSyncService();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const maokaiReady: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 900 },
+    activePlayer: { ...base.activePlayer, currentGold: 500, level: 9, summonerName: 'Mao', riotIdGameName: 'Mao' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Mao',
+        riotIdGameName: 'Mao',
+        championName: 'Maokai',
+        position: 'UTILITY',
+        level: 9,
+        scores: { kills: 0, deaths: 1, assists: 6, creepScore: 14, wardScore: 30 },
+        items: [mkLiveItem(3867, 'Recompensa Mundial', 0, 400), mkLiveItem(3364, 'Lente del Oráculo', 6, 0)],
+      },
+      {
+        ...base.allPlayers[0],
+        team: 'CHAOS',
+        summonerName: 'Lux',
+        riotIdGameName: 'Lux',
+        championName: 'Lux',
+        position: 'UTILITY',
+        level: 8,
+        scores: { kills: 1, deaths: 2, assists: 3, creepScore: 12, wardScore: 20 },
+        items: [mkLiveItem(3865, 'Mapamundi', 0, 400)],
+      },
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(maokaiReady, s26Patch);
+  assert.equal(snap.earlyMidLateBuild.early[0].itemId, 3876);
+  assert.equal(snap.earlyMidLateBuild.early[0].isCurrentTarget, true);
+  assert.equal(snap.earlyMidLateBuild.early[0].statusNote, '⚡ ¡ELIGE YA (GRATIS)!');
+  assert.equal(snap.candidateItems[0].itemId, 3876);
+  assert.equal(snap.candidateItems[0].remainingCost, 0);
+  assert.equal(snap.candidateItems[0].canAffordNow, true);
+});
+
+test('recommendSupportQuestEvolution covers Enchanter, Mage, AD Bloodsong, and Spellblade conflict guard', () => {
+  const s26Patch = new PatchSyncService();
+  assert.equal(recommendSupportQuestEvolution({ championName: 'Lulu' }, s26Patch).primaryId, 3870);
+  assert.equal(recommendSupportQuestEvolution({ championName: 'Brand' }, s26Patch).primaryId, 3871);
+  assert.equal(recommendSupportQuestEvolution({ championName: 'Pantheon' }, s26Patch).primaryId, 3877);
+  // Spellblade guard: owning Trinity Force (3078) must block Bloodsong (3877) and pick Celestial Opposition (3869)
+  const conflictEvo = recommendSupportQuestEvolution({ championName: 'Pantheon', existingItemIds: [3078] }, s26Patch);
+  assert.equal(conflictEvo.primaryId, 3869);
+  assert.equal(conflictEvo.alternateId, 3876);
+});
+
+test('Post-evolution Support hides evolution alternatives, and LoL Shop Item Set places 3876 in Main Build & 3869 in Alternate', () => {
+  const s26Patch = new PatchSyncService();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const maokaiEvolved: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1000 },
+    activePlayer: { ...base.activePlayer, currentGold: 600, level: 10, summonerName: 'Mao', riotIdGameName: 'Mao' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Mao',
+        riotIdGameName: 'Mao',
+        championName: 'Maokai',
+        position: 'UTILITY',
+        level: 10,
+        scores: { kills: 1, deaths: 1, assists: 8, creepScore: 18, wardScore: 38 },
+        items: [mkLiveItem(3876, 'Trineo del Solsticio', 0, 400), mkLiveItem(3364, 'Lente del Oráculo', 6, 0)],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  const snap = buildGameMathSnapshot(maokaiEvolved, s26Patch);
+  assert.equal(snap.earlyMidLateBuild.early[0].itemId, 3876);
+  assert.equal(snap.earlyMidLateBuild.early[0].owned, true);
+  assert.equal(snap.earlyMidLateBuild.early[0].dynamicTag, '✨ EVOLUCIONADO');
+  const evoSet = new Set([3869, 3870, 3871, 3876, 3877]);
+  assert.equal((snap.buildAlternatives ?? []).some((a) => evoSet.has(a.itemId)), false, 'Must NOT suggest another evolution after evolving');
+
+  const setup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Maokai',
+      role: 'UTILITY',
+      enemyHasHighHeal: false,
+      enemyHeavyCc: false,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+    },
+    s26Patch,
+  );
+  const mainIds = setup.itemSet.blocks[1].items.map((i) => Number(i.id));
+  const altIds = setup.itemSet.blocks[2].items.map((i) => Number(i.id));
+  assert.equal(mainIds[0], 3876, 'Main Build block for Maokai Support must start with Solstice Sleigh (3876)');
+  assert.equal(altIds[0], 3869, 'Alternate Items block for Maokai Support must start with Celestial Opposition (3869)');
 });

@@ -402,6 +402,8 @@ export interface BuildRouteStep {
   owned: boolean;
   isCurrentTarget: boolean;
   dynamicTag?: string;
+  statusNote?: string;
+  isQuestEvolution?: boolean;
 }
 
 export interface BuildAlternativeOption {

@@ -2,7 +2,7 @@ import { getMetaChampion } from '../data/metaChampionStats.js';
 import type { OpggChampionBuild } from '../services/opggMetaService.js';
 import type { PatchSyncService } from '../services/patchSync.js';
 import type { LcuItemSetBlock, LcuRunePagePayload, Role } from '../types/lol.js';
-import { deduplicateExclusiveItemList } from './itemExclusivity.js';
+import { deduplicateExclusiveItemList, hasMutualExclusivityConflict } from './itemExclusivity.js';
 
 export interface ChampSetupContext {
   championName: string;
@@ -24,6 +24,8 @@ export interface OrderedChampionBuildPlan {
   situationalIds: number[];
   alternateItemIds: number[];
   optionalItemIds: number[];
+  supportEvolutionId?: number;
+  supportAlternateEvolutionId?: number;
 }
 
 export interface RecommendedSummonerSpells {
@@ -43,7 +45,102 @@ export interface GeneratedChampSetup {
   };
 }
 
-const SUPPORT_ONLY_IDS = new Set([3865, 3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6617, 6620, 6621]);
+const SUPPORT_ONLY_IDS = new Set([
+  3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877,
+  3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6617, 6620, 6621, 2524,
+]);
+const AD_SUPPORT_BLOODSONG_SET = new Set([
+  'pantheon', 'pyke', 'senna', 'poppy', 'camille', 'ashe', 'shaco', 'blitzcrank',
+]);
+const AP_MAGE_SUPPORT_SET = new Set([
+  'brand', 'zyra', 'xerath', 'velkoz', 'lux', 'morgana', 'neeko', 'swain', 'hwei',
+  'elise', 'fiddlesticks', 'heimerdinger', 'leblanc', 'zoe', 'vex', 'annie', 'malzahar', 'mel',
+]);
+
+export interface SupportQuestEvolutionRecommendation {
+  primaryId: number;
+  alternateId: number;
+  primaryReason: string;
+  alternateBadge: string;
+  alternateReason: string;
+}
+
+export function recommendSupportQuestEvolution(
+  ctx: {
+    championName: string;
+    enemyBurstThreat?: boolean;
+    isBehindOrDying?: boolean;
+    existingItemIds?: Iterable<number>;
+  },
+  patchService: PatchSyncService,
+): SupportQuestEvolutionRecommendation {
+  const key = norm(ctx.championName);
+  const tags = patchService.getChampionTags(ctx.championName);
+  const existing = ctx.existingItemIds ? new Set(ctx.existingItemIds) : new Set<number>();
+  const highBurstOrBehind = Boolean(ctx.enemyBurstThreat || ctx.isBehindOrDying);
+
+  // 1. Enchanters (and Taric): Dream Maker (3870) / alt Celestial Opposition (3869)
+  if (ENCHANTER_SET.has(key) || key === 'taric') {
+    return {
+      primaryId: 3870,
+      alternateId: 3869,
+      primaryReason: 'Burbujas de curación y daño para aliados',
+      alternateBadge: '🛡️ EVOLUCIÓN ANTI-BURST',
+      alternateReason: 'Elígela al evolucionar Mapamundi si te deletean de un combo.',
+    };
+  }
+
+  // 2. AD / Skirmish / Auto-attack Supports: Bloodsong (3877) with Spellblade conflict guard
+  if (AD_SUPPORT_BLOODSONG_SET.has(key)) {
+    const conflictsSpellblade = hasMutualExclusivityConflict(3877, existing, patchService);
+    if (!conflictsSpellblade) {
+      return {
+        primaryId: 3877,
+        alternateId: 3869,
+        primaryReason: 'Amplifica daño tras habilidad (Brillo)',
+        alternateBadge: '🛡️ EVOLUCIÓN ANTI-BURST',
+        alternateReason: 'Elígela al evolucionar Mapamundi si necesitas aguantar burst en vez de daño extra.',
+      };
+    }
+    return {
+      primaryId: 3869,
+      alternateId: 3876,
+      primaryReason: 'Evita conflicto con tu ítem de Brillo y te da escudo anti-burst',
+      alternateBadge: '⚡ EVOLUCIÓN ENGAGE',
+      alternateReason: 'Alternativa sin pasiva Brillo: velocidad y curación al aplicar CC.',
+    };
+  }
+
+  // 3. AP Mage / Poke Supports: Zaz'Zak's Realmspike (3871) / alt Celestial Opposition (3869)
+  if (AP_MAGE_SUPPORT_SET.has(key) || (tags.damageProfile === 'AP' && !tags.isTank && !ENCHANTER_SET.has(key))) {
+    return {
+      primaryId: 3871,
+      alternateId: 3869,
+      primaryReason: 'Daño explosivo extra al acertar poke/habilidades',
+      alternateBadge: '🛡️ EVOLUCIÓN ANTI-ASESINOS',
+      alternateReason: 'Elígela al evolucionar Mapamundi si asesinos enemigos te saltan encima.',
+    };
+  }
+
+  // 4. Tank / Engage / Warden Supports (Maokai, Nautilus, Leona, Thresh, Rell, Alistar, Braum, Rakan, etc.)
+  if (highBurstOrBehind) {
+    return {
+      primaryId: 3869,
+      alternateId: 3876,
+      primaryReason: 'Escudo anti-burst al iniciar',
+      alternateBadge: '⚡ EVOLUCIÓN ENGAGE',
+      alternateReason: 'Elígela al evolucionar Mapamundi si vas cómodo y quieres curar y dar velocidad con tu CC.',
+    };
+  }
+
+  return {
+    primaryId: 3876,
+    alternateId: 3869,
+    primaryReason: 'Velocidad + curación al aplicar CC',
+    alternateBadge: '🛡️ EVOLUCIÓN ANTI-BURST',
+    alternateReason: 'Elígela al evolucionar Mapamundi si el rival tiene mucho burst/asesinos al iniciar.',
+  };
+}
 const CRIT_ITEM_IDS = new Set([3031, 6676, 3508, 3036, 3033, 3085, 3046, 3094, 6673, 6675, 3032]);
 const SERPENTS_FANG_ID = 6695;
 
@@ -384,6 +481,18 @@ export function getOrderedChampionBuildPlan(
     (id) => isSupport || !SUPPORT_ONLY_IDS.has(id),
   );
 
+  const supportEvo = isSupport
+    ? recommendSupportQuestEvolution(
+        {
+          championName: ctx.championName,
+          enemyBurstThreat: false,
+          isBehindOrDying: false,
+          existingItemIds: [...(ctx.ownedItemIds ?? []), ...coreRouteIds],
+        },
+        patchService,
+      )
+    : null;
+
   return {
     starterIds,
     cheapBackComponentIds,
@@ -392,6 +501,12 @@ export function getOrderedChampionBuildPlan(
     situationalIds,
     alternateItemIds,
     optionalItemIds,
+    ...(supportEvo
+      ? {
+          supportEvolutionId: supportEvo.primaryId,
+          supportAlternateEvolutionId: supportEvo.alternateId,
+        }
+      : {}),
   };
 }
 
@@ -426,11 +541,20 @@ export function buildChampionRuneAndItemSetup(
     .filter((id) => patchService.isValidItemId(id))
     .map((id) => ({ id: String(id), count: 1 }));
 
-  const mainBuildIds = [
-    buildPlan.coreRouteIds[0],
-    buildPlan.bootsId,
-    ...buildPlan.coreRouteIds.slice(1),
-  ].filter((id): id is number => typeof id === 'number');
+  const mainBuildIds = (
+    isSupportRole && buildPlan.supportEvolutionId
+      ? [buildPlan.supportEvolutionId, buildPlan.bootsId, ...buildPlan.coreRouteIds.slice(0, 4)]
+      : [buildPlan.coreRouteIds[0], buildPlan.bootsId, ...buildPlan.coreRouteIds.slice(1)]
+  ).filter((id): id is number => typeof id === 'number');
+
+  const baseAltIds = buildPlan.alternateItemIds.length > 0 ? buildPlan.alternateItemIds : buildPlan.situationalIds;
+  const finalAltIds =
+    isSupportRole && buildPlan.supportAlternateEvolutionId
+      ? [
+          buildPlan.supportAlternateEvolutionId,
+          ...baseAltIds.filter((id) => id !== buildPlan.supportAlternateEvolutionId && !mainBuildIds.includes(id)),
+        ]
+      : baseAltIds;
 
   const blocks: LcuItemSetBlock[] = [
     {
@@ -443,9 +567,7 @@ export function buildChampionRuneAndItemSetup(
     },
     {
       type: '3. Alternate Items · Alternativas y Counters',
-      items: (buildPlan.alternateItemIds.length > 0 ? buildPlan.alternateItemIds : buildPlan.situationalIds).map(
-        (id) => ({ id: String(id), count: 1 }),
-      ),
+      items: finalAltIds.map((id) => ({ id: String(id), count: 1 })),
     },
     {
       type: '4. Potions & Optionals · Componentes y Elixires',

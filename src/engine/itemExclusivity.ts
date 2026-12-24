@@ -41,6 +41,9 @@ const COMPONENT_UPGRADES: Record<number, Set<number>> = {
   3070: new Set([3003, 3004, 3119]),                   // Tear -> Archangel's / Manamune / Winter's Approach
   3077: new Set([3074, 3748, 6698, 6631]),             // Tiamat -> Hydras
   4630: new Set([3135, 3137]),                         // Blighting Jewel -> Void / Cryptbloom
+  3865: new Set([3866, 3867, 3869, 3870, 3871, 3876, 3877]), // World Atlas -> Support Quest chain
+  3866: new Set([3867, 3869, 3870, 3871, 3876, 3877]),       // Runic Compass -> Support Quest chain
+  3867: new Set([3869, 3870, 3871, 3876, 3877]),             // Bounty of Worlds -> Final evolutions
 };
 
 export function isSpellbladeItem(itemId: number, patchService?: PatchSyncService): boolean {
