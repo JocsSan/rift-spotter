@@ -2729,6 +2729,155 @@ body {
   border: 1px solid var(--cockpit-line);
 }
 
+/* Option A Post-Partida Screen Card */
+.pg-hero {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--cockpit-line);
+}
+
+.pg-result {
+  font-family: var(--font-cockpit-num);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.pg-result.win {
+  color: var(--cockpit-mint);
+}
+
+.pg-result.loss {
+  color: var(--cockpit-danger);
+}
+
+.pg-sub {
+  font-size: 13px;
+  color: var(--cockpit-muted);
+  margin-top: 3px;
+}
+
+.pg-callout {
+  padding: 6px 0;
+}
+
+.pg-kicker {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pg-kicker.mint {
+  color: var(--cockpit-mint);
+}
+
+.pg-kicker.gold {
+  color: var(--cockpit-gold);
+}
+
+.pg-callout-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--cockpit-text);
+  line-height: 1.2;
+  margin-top: 2px;
+}
+
+.pg-callout-desc {
+  font-size: 13px;
+  color: var(--cockpit-muted);
+  line-height: 1.35;
+  margin-top: 2px;
+}
+
+.pg-numbers {
+  margin-top: 4px;
+}
+
+.pg-numbers-head {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--cockpit-text);
+  margin-bottom: 4px;
+}
+
+.pg-num-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--cockpit-line);
+}
+
+.pg-num-row:last-child {
+  border-bottom: none;
+}
+
+.pg-row-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cockpit-text);
+}
+
+.pg-row-sub {
+  font-size: 11px;
+  color: var(--cockpit-muted);
+}
+
+.pg-row-right {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.pg-row-val {
+  font-family: var(--font-cockpit-num);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--cockpit-text);
+}
+
+.pg-row-cmp {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pg-row-cmp.mint {
+  color: var(--cockpit-mint);
+}
+
+.pg-row-cmp.gold {
+  color: var(--cockpit-gold);
+}
+
+.pg-goal-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--cockpit-bg);
+  border: 1px solid var(--cockpit-line);
+  margin-top: 4px;
+}
+
+.pg-goal-icon {
+  font-size: 22px;
+  line-height: 1;
+}
+
+.pg-goal-lbl {
+  font-size: 11px;
+  color: var(--cockpit-muted);
+}
+
+.pg-goal-txt {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--cockpit-text);
+  line-height: 1.25;
+}
+
+
 
 
 

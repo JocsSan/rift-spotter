@@ -1267,50 +1267,86 @@ function renderMacroCoachCard(report) {
 
   const lm = report.lastMatch;
   const m = report.metrics;
-  const lastMatchHtml = lm
+  const topStrength = (report.strengths || [])[0];
+  const topImprove = (report.improvements || [])[0];
+  const nextGoal = topImprove
+    ? topImprove.title
+    : lm?.takeaways?.[0] || 'Mantén tu control de visión y ritmo de farmeo';
+
+  const headerHtml = lm
     ? `
-      <div class="last-match-box ${lm.win ? 'win' : 'loss'}">
-        <div class="last-match-top">
-          <span class="last-match-badge ${lm.win ? 'win' : 'loss'}">${lm.win ? '🏆 VICTORIA' : '💀 DERROTA'}</span>
-          <strong class="last-match-champ">${lm.championName}</strong>
-          <span class="last-match-kda">${lm.kills}/${lm.deaths}/${lm.assists}</span>
-          <span class="last-match-meta">${lm.csPerMin} CS/m · ${lm.visionPerMin} Vis/m · ${lm.durationMin}m</span>
-        </div>
-        <div class="last-match-takeaways">
-          ${(lm.takeaways || []).map((t) => `<div class="takeaway-line">• ${t}</div>`).join('')}
-        </div>
+      <div class="pg-hero">
+        <div class="pg-result ${lm.win ? 'win' : 'loss'}">${lm.win ? 'Victoria' : 'Derrota'}</div>
+        <div class="pg-sub">${lm.championName} · ${lm.durationMin} minutos</div>
+      </div>
+    `
+    : `<div class="pg-hero"><div class="pg-result win">Resumen de tu cuenta</div><div class="pg-sub">${m ? `Últimas ${m.totalGames} partidas` : 'Historial LCU'}</div></div>`;
+
+  const goodHtml = topStrength
+    ? `
+      <div class="pg-callout">
+        <div class="pg-kicker mint">Lo que hiciste bien</div>
+        <div class="pg-callout-title">${topStrength.title}</div>
+        <div class="pg-callout-desc">${topStrength.detail}</div>
       </div>
     `
     : '';
 
-  const metricsHtml = m
+  const costHtml = topImprove
     ? `
-      <div class="macro-metrics-row">
-        <div class="macro-stat" title="Win Rate: porcentaje de victorias en tus últimas ${m.totalGames} partidas"><span>WR (${m.totalGames}p)</span><strong>${m.overallWinratePct}%</strong><small>Victorias</small></div>
-        <div class="macro-stat" title="Creep Score por minuto: súbditos y monstruos de jungla por minuto"><span>CS/m</span><strong>${m.avgCsPerMin}</strong><small>Súbditos/m</small></div>
-        <div class="macro-stat" title="Puntuación de visión por minuto (wards puestos y destruidos)"><span>Vis/m</span><strong>${m.avgVisionPerMin}</strong><small>Visión/m</small></div>
-        <div class="macro-stat" title="Promedio de muertes por partida"><span>Muertes</span><strong>${m.avgDeaths}</strong><small>Prom./part.</small></div>
+      <div class="pg-callout">
+        <div class="pg-kicker gold">Lo que más te costó</div>
+        <div class="pg-callout-title">${topImprove.title}</div>
+        <div class="pg-callout-desc">${topImprove.detail}</div>
       </div>
     `
     : '';
 
-  const strengthsHtml = (report.strengths || [])
-    .map((s) => `<div class="macro-item strength"><strong>✅ ${s.title}:</strong> ${s.detail}</div>`)
-    .join('');
-  const improvementsHtml = (report.improvements || [])
-    .map((i) => `<div class="macro-item improve"><strong>🎯 ${i.title}:</strong> ${i.detail}</div>`)
-    .join('');
+  const rowsHtml = `
+    <div class="pg-numbers">
+      <div class="pg-numbers-head">Tus números</div>
+      ${
+        lm
+          ? `
+        <div class="pg-num-row">
+          <div><div class="pg-row-title">Tus peleas</div><div class="pg-row-sub">Bajas, muertes y ayudas</div></div>
+          <div class="pg-row-right"><div class="pg-row-val">${lm.kills} / ${lm.deaths} / ${lm.assists}</div><div class="pg-row-cmp ${lm.deaths <= (m?.avgDeaths ?? 6) ? 'mint' : 'gold'}">Promedio muertes: ${m?.avgDeaths ?? lm.deaths}</div></div>
+        </div>
+        <div class="pg-num-row">
+          <div><div class="pg-row-title">Monstruos y súbditos</div><div class="pg-row-sub">Eliminados por minuto</div></div>
+          <div class="pg-row-right"><div class="pg-row-val">${lm.csPerMin}</div><div class="pg-row-cmp ${lm.csPerMin >= (m?.avgCsPerMin ?? 5) ? 'mint' : 'gold'}">Sueles hacer ${m?.avgCsPerMin ?? lm.csPerMin}</div></div>
+        </div>
+        <div class="pg-num-row">
+          <div><div class="pg-row-title">Visión del mapa</div><div class="pg-row-sub">Puntuación por minuto</div></div>
+          <div class="pg-row-right"><div class="pg-row-val">${lm.visionPerMin}</div><div class="pg-row-cmp ${lm.visionPerMin >= (m?.avgVisionPerMin ?? 0.8) ? 'mint' : 'gold'}">Sueles hacer ${m?.avgVisionPerMin ?? lm.visionPerMin}</div></div>
+        </div>
+      `
+          : ''
+      }
+      ${
+        m
+          ? `
+        <div class="pg-num-row">
+          <div><div class="pg-row-title">Victorias recientes</div><div class="pg-row-sub">Últimas ${m.totalGames} partidas jugadas</div></div>
+          <div class="pg-row-right"><div class="pg-row-val">${m.overallWinratePct}%</div><div class="pg-row-cmp ${m.overallWinratePct >= 50 ? 'mint' : 'gold'}">Daño a torres: ${m.avgTurretDamage}</div></div>
+        </div>
+      `
+          : ''
+      }
+    </div>
+  `;
 
   card.innerHTML = `
-    <div class="section-header" style="margin-bottom: 7px;">
-      <span class="section-title">📊 POST-PARTIDA & AI MACRO COACH</span>
-      <span class="muted" style="font-size: 10px; font-weight: 700;">Historial LCU</span>
-    </div>
-    ${lastMatchHtml}
-    ${metricsHtml}
-    <div class="macro-cols">
-      ${strengthsHtml}
-      ${improvementsHtml}
+    ${headerHtml}
+    ${goodHtml}
+    ${costHtml}
+    ${rowsHtml}
+    <div class="pg-goal-box">
+      <span class="pg-goal-icon">🎯</span>
+      <div>
+        <div class="pg-goal-lbl">Tu meta para la próxima</div>
+        <div class="pg-goal-txt">${nextGoal}</div>
+      </div>
     </div>
   `;
 }
