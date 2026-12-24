@@ -28,6 +28,7 @@ export class LiveClientMonitorService extends EventEmitter {
   private prevTrackHealth = 0;
   private prevTrackCs = 0;
   private lastCycleResetGameTimeSec = -999;
+  private readonly trackerContext: LiveTrackerContext = {};
 
   start(): void {
     if (this.timer) return;
@@ -57,14 +58,16 @@ export class LiveClientMonitorService extends EventEmitter {
   }
 
   getTrackerContext(): LiveTrackerContext {
-    return {
+    // Single persistent object so engine-side memory (e.g. stance hysteresis) survives across polls.
+    Object.assign(this.trackerContext, {
       spentSkillHistory: this.getSpentSkillHistory(),
       csAtLastBase: this.csAtLastBase,
       lastPurchaseGameTimeSec: this.lastPurchaseGameTimeSec,
       manualJungleDirection: this.manualJungleDirection,
       manualRoleOverride: this.manualRoleOverride,
       backCount: this.backCount,
-    };
+    });
+    return this.trackerContext;
   }
 
   setJungleDirectionOverride(direction: JungleDirection): void {

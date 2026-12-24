@@ -1280,89 +1280,155 @@ export function computeGlanceableTacticalPlan(params: {
           ? '👾 HERALDO / DRAGÓN'
           : '👑 BARÓN / ALMA');
 
-  const myLaneKeyForStance = myRole === 'TOP' || myRole === 'MIDDLE' || myRole === 'BOTTOM' ? myRole : 'BOTTOM';
-  const allyT1AliveForStance = towerState.byLane[myLaneKeyForStance].allyT1Alive;
-  const myLaneDeltaForStance = laneDeltas.find((l) => l.role === myRole);
-  const myKdaLead = me.scores.kills - me.scores.deaths;
+  // --- Postura (AGRESIVO / CONTROLADO / PASIVO) basada en mi rival directo de línea (cualquier rol) ---
+  const myLaneKeyForStance = myRole === 'TOP' || myRole === 'MIDDLE' || myRole === 'BOTTOM' ? myRole : null;
+  const myLaneTowerForStance = myLaneKeyForStance ? towerState.byLane[myLaneKeyForStance] : null;
+  const rivalDelta = laneDeltas.find((l) => l.role === myRole) ?? null;
+  const rivalPlayer = rivalDelta
+    ? (liveData?.allPlayers.find((p) => p.team !== me.team && p.championName === rivalDelta.enemyChampion) ?? null)
+    : null;
+  const rivalThreat = rivalDelta
+    ? (threatAnalysis.enemies.find((e) => e.championName === rivalDelta.enemyChampion) ?? null)
+    : null;
+  const enemyNameForStance = rivalDelta?.enemyChampion ?? 'tu rival';
 
-  const computePlaystyleStance = (): PlaystyleStance => {
-    if (myRole === 'JUNGLE') {
-      const kdaNet = me.scores.kills + me.scores.assists * 0.5 - me.scores.deaths;
-      if (kdaNet >= 2 || (bestLane && bestLane.gankSetupScore >= 75 && !dangerLane)) {
-        return {
-          mode: 'AGGRESSIVE',
-          badge: '🔥 PRESIÓN / INVADE',
-          headline: 'Impón ritmo en río y líneas ganadoras',
-          reason: bestLane && bestLane.gankSetupScore >= 75
-            ? `Tienes ventaja y buen setup en ${bestLane.role} (${bestLane.gankSetupScore}%) → presiona objetivos e invade.`
-            : 'Vas por delante → busca escaramuzas con prioridad de línea.',
-        };
-      }
-      if (me.scores.deaths >= me.scores.kills + 2 || (dangerLane && (!bestLane || bestLane.gankSetupScore < 60))) {
-        return {
-          mode: 'PASSIVE',
-          badge: '🛡️ FARMEO SEGURO',
-          headline: 'Evita peleas forzadas y escala con CS',
-          reason: dangerLane
-            ? `El rival lleva peligro en ${dangerLane.enemyChampion} → limpia tu lado seguro y cede peleas malas.`
-            : 'Vas atrás en muertes → asegura campamentos y contragankea con ventaja.',
-        };
-      }
-      return {
-        mode: 'BALANCED',
-        badge: '⚖️ TEMPO / OBJETIVOS',
-        headline: 'Alterna campamentos con ventanas claras',
-        reason: 'Partida pareja → limpia eficiente y cobra gank u objetivo cuando haya prioridad.',
-      };
-    }
+  const kdaNetOf = (p: { scores: { kills: number; deaths: number; assists: number } }): number =>
+    p.scores.kills + 0.25 * p.scores.assists - p.scores.deaths;
+  const clampStance = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
-    if (
-      gankRisk?.level === 'HIGH' ||
-      myLaneDeltaForStance?.status === 'DANGER_1V2' ||
-      myLaneDeltaForStance?.status === 'LOSING' ||
-      (!allyT1AliveForStance && myLaneDeltaForStance?.status !== 'WINNING')
-    ) {
-      const reason =
-        gankRisk?.level === 'HIGH'
-          ? `Riesgo de gank ALTO (${gankRisk.scorePct}%) — no cruces mitad de línea, farmea bajo torre.`
-          : myLaneDeltaForStance?.status === 'DANGER_1V2'
-            ? `Rival muy fuerte (${myLaneDeltaForStance.enemyChampion}) — no pelees solo, espera ayuda.`
-            : myLaneDeltaForStance?.status === 'LOSING'
-              ? `Vas atrás en línea (${myLaneDeltaForStance.levelDiff} niv / ${myLaneDeltaForStance.goldDiffItems}g) — juega corto y espera a tu jungla.`
-              : 'Tu torre T1 cayó — no cruces el río sin visión ni aliados.';
-      return {
-        mode: 'PASSIVE',
-        badge: '🛡️ JUEGA PASIVO',
-        headline: 'Farm seguro y respeta la ventaja rival',
-        reason,
-      };
-    }
-
-    if (
-      myLaneDeltaForStance?.status === 'WINNING' ||
-      (myKdaLead >= 2 && teamGoldDiff >= 0) ||
-      Boolean(gankRisk?.enemyJunglerDead)
-    ) {
-      const reason = gankRisk?.enemyJunglerDead
-        ? `Jungla rival muerto (${gankRisk.enemyJunglerName ?? 'JG'}) → castiga, busca trades y presiona placas.`
-        : 'Sacas ventaja en línea y jungla rival sin presión alta → busca trades, empuja y saca placas.';
-      return {
-        mode: 'AGGRESSIVE',
-        badge: '🔥 JUEGA AGRESIVO',
-        headline: 'Castiga al rival y convierte tu ventaja',
-        reason,
-      };
-    }
-
-    return {
-      mode: 'BALANCED',
-      badge: '⚖️ JUEGA CONTROLADO',
-      headline: 'Trades cortos y control de oleada',
-      reason: 'Línea pareja → prioriza farm, pokea cuando el rival gaste cooldowns y mantén visión.',
-    };
+  type StanceFactor = { value: number; text: string };
+  const stanceFactors: StanceFactor[] = [];
+  let stanceScore = 0;
+  const addStanceFactor = (value: number, text: string): void => {
+    if (Math.abs(value) < 0.2) return;
+    stanceScore += value;
+    stanceFactors.push({ value, text });
   };
 
-  const playstyleStance = computePlaystyleStance();
+  if (rivalDelta) {
+    addStanceFactor(
+      clampStance(rivalDelta.goldDiffItems / 1000, -3, 3),
+      `${rivalDelta.goldDiffItems >= 0 ? '+' : ''}${rivalDelta.goldDiffItems}g en ítems vs ${enemyNameForStance}`,
+    );
+    addStanceFactor(
+      clampStance(rivalDelta.levelDiff * 0.75, -2, 2),
+      `${rivalDelta.levelDiff >= 0 ? '+' : ''}${rivalDelta.levelDiff} nivel(es) vs ${enemyNameForStance}`,
+    );
+    if (rivalPlayer) {
+      const kdaEdge = clampStance((kdaNetOf(me) - kdaNetOf(rivalPlayer)) * 0.4, -2, 2);
+      addStanceFactor(
+        kdaEdge,
+        `K/D/A ${me.scores.kills}/${me.scores.deaths}/${me.scores.assists} vs ${rivalPlayer.scores.kills}/${rivalPlayer.scores.deaths}/${rivalPlayer.scores.assists} de ${enemyNameForStance}`,
+      );
+    }
+    if (rivalDelta.status === 'DANGER_1V2') {
+      addStanceFactor(-1, `${enemyNameForStance} te supera 1v2 en tu línea`);
+    }
+    if (rivalThreat && rivalThreat.threatWeight >= 5) {
+      addStanceFactor(-0.5, `${enemyNameForStance} es amenaza alta (peso ${rivalThreat.threatWeight.toFixed(1)})`);
+    }
+  }
+
+  if (myLaneTowerForStance) {
+    if (!myLaneTowerForStance.allyT1Alive) addStanceFactor(-1, 'tu torre T1 de línea cayó');
+    if (!myLaneTowerForStance.enemyT1Alive) addStanceFactor(0.75, 'la T1 rival de tu línea cayó');
+  }
+
+  if (gankRisk?.applicable && gankRisk.level === 'HIGH') {
+    addStanceFactor(-2, `riesgo de gank ALTO (${gankRisk.scorePct}%)`);
+  } else if (gankRisk?.applicable && gankRisk.level === 'MEDIUM') {
+    addStanceFactor(-0.5, `riesgo de gank medio (${gankRisk.scorePct}%)`);
+  }
+  if (gankRisk?.enemyJunglerDead) {
+    addStanceFactor(myRole === 'JUNGLE' ? 1 : 0.5, `jungla rival muerta (${gankRisk.enemyJunglerName ?? 'JG'})`);
+  }
+
+  if (teamGoldDiff >= 2000) {
+    addStanceFactor(0.5, `equipo +${Math.round(teamGoldDiff / 1000)}k de oro en objetos`);
+  } else if (teamGoldDiff <= -2000) {
+    addStanceFactor(-0.5, `equipo ${Math.round(teamGoldDiff / 1000)}k de oro en objetos`);
+  }
+
+  const rawStanceMode: PlaystyleStance['mode'] =
+    stanceScore >= 2.5 ? 'AGGRESSIVE' : stanceScore <= -2 ? 'PASSIVE' : 'BALANCED';
+  // Peligro crítico (gank alto o 1v2 en mi línea) baja a PASIVO de inmediato, sin histéresis.
+  const criticalPassive =
+    (gankRisk?.applicable && gankRisk.level === 'HIGH') || rivalDelta?.status === 'DANGER_1V2';
+
+  // Histéresis en tiempo de juego: un cambio de modo debe sostenerse STANCE_HOLD_SEC segundos.
+  const STANCE_HOLD_SEC = 10;
+  const gameTimeNow = liveData?.gameData.gameTime ?? 0;
+  let stanceMode: PlaystyleStance['mode'] = rawStanceMode;
+  if (tracker) {
+    const mem = tracker.stanceMemory;
+    if (!mem || mem.championName !== me.championName || gameTimeNow < mem.lastGameTime) {
+      tracker.stanceMemory = {
+        championName: me.championName,
+        mode: rawStanceMode,
+        candidate: rawStanceMode,
+        candidateSince: gameTimeNow,
+        lastGameTime: gameTimeNow,
+      };
+    } else {
+      mem.lastGameTime = gameTimeNow;
+      if (criticalPassive) {
+        mem.mode = 'PASSIVE';
+        mem.candidate = 'PASSIVE';
+        mem.candidateSince = gameTimeNow;
+      } else if (rawStanceMode === mem.mode) {
+        mem.candidate = rawStanceMode;
+        mem.candidateSince = gameTimeNow;
+      } else {
+        if (mem.candidate !== rawStanceMode) {
+          mem.candidate = rawStanceMode;
+          mem.candidateSince = gameTimeNow;
+        }
+        if (gameTimeNow - mem.candidateSince >= STANCE_HOLD_SEC) {
+          mem.mode = rawStanceMode;
+          mem.candidateSince = gameTimeNow;
+        }
+      }
+    }
+    stanceMode = tracker.stanceMemory?.mode ?? rawStanceMode;
+  } else if (criticalPassive) {
+    stanceMode = 'PASSIVE';
+  }
+
+  // Motivo: solo factores que apoyan el modo mostrado (si no hay, los más fuertes).
+  const dirForMode = stanceMode === 'AGGRESSIVE' ? 1 : stanceMode === 'PASSIVE' ? -1 : 0;
+  const supporting = dirForMode === 0 ? [] : stanceFactors.filter((f) => Math.sign(f.value) === dirForMode);
+  const pool = supporting.length > 0 ? supporting : stanceFactors;
+  const topFactorTexts = [...pool]
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+    .slice(0, 2)
+    .map((f) => f.text);
+  const reasonCore = topFactorTexts.length > 0 ? topFactorTexts.join(' · ') : 'línea pareja y sin amenazas claras';
+  const scoreLabel = `${stanceScore >= 0 ? '+' : ''}${stanceScore.toFixed(1)}`;
+
+  const playstyleStance: PlaystyleStance =
+    stanceMode === 'AGGRESSIVE'
+      ? {
+          mode: 'AGGRESSIVE',
+          badge: '🔥 JUEGA AGRESIVO',
+          headline: `Castiga a ${enemyNameForStance} y convierte tu ventaja`,
+          reason: `${reasonCore} (puntaje ${scoreLabel})`,
+          score: Number(stanceScore.toFixed(2)),
+        }
+      : stanceMode === 'PASSIVE'
+        ? {
+            mode: 'PASSIVE',
+            badge: '🛡️ JUEGA PASIVO',
+            headline: `Farm seguro y respeta a ${enemyNameForStance}`,
+            reason: `${reasonCore} (puntaje ${scoreLabel})`,
+            score: Number(stanceScore.toFixed(2)),
+          }
+        : {
+            mode: 'BALANCED',
+            badge: '⚖️ JUEGA CONTROLADO',
+            headline: `Trades cortos y control de oleada vs ${enemyNameForStance}`,
+            reason: `${reasonCore} (puntaje ${scoreLabel})`,
+            score: Number(stanceScore.toFixed(2)),
+          };
 
   const primaryBuy = affordablePrimary ?? candidateItems[0];
   const step1Buy: TacticalFlowStep = shouldBackNow && primaryBuy
