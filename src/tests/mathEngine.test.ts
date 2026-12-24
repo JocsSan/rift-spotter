@@ -1369,7 +1369,13 @@ function createSeason26TestPatch(): PatchSyncService {
     1092: { name: 'Misión: Carril inferior', gold: 0, purchasable: false, tags: ['Lane'] },
     1206: { name: 'Recompensa de misión del carril central', gold: 0, purchasable: false, tags: ['Lane'] },
     1207: { name: 'Recompensa de misión del carril inferior', gold: 0, purchasable: false, tags: ['Lane'] },
+    1208: { name: 'Recompensa de misión de soporte', gold: 0, purchasable: false, tags: ['Lane'] },
     1220: { name: 'Teleportación Desatada', gold: 0, purchasable: false, tags: ['Lane'] },
+    2055: { name: 'Centinela de Control', gold: 75, purchasable: true, tags: ['Consumable', 'Vision'] },
+    3869: { name: 'Oposición Celestial', gold: 400, purchasable: true, tags: ['Health', 'Vision', 'GoldPer', 'Lane'] },
+    3094: { name: 'Cañón de Fuego Rápido', gold: 2650, purchasable: true, tags: ['AttackSpeed', 'CriticalStrike'] },
+    3046: { name: 'Bailarín Espectral', gold: 2650, purchasable: true, tags: ['AttackSpeed', 'CriticalStrike'] },
+    6673: { name: 'Arcoescudo Inmortal', gold: 3000, purchasable: true, tags: ['Damage', 'CriticalStrike'] },
     3171: { name: 'Botas de Lucidez Carmesí', gold: 900, purchasable: true, tags: ['Boots', 'CooldownReduction'], isBoots: true },
     6676: { name: 'El Coleccionista', gold: 3000, purchasable: true, tags: ['Damage', 'CriticalStrike', 'ArmorPenetration'], isArmorPen: true },
     3508: { name: 'Saqueador de Esencias', gold: 3050, purchasable: true, tags: ['Damage', 'CriticalStrike', 'AbilityHaste'] },
@@ -1696,4 +1702,123 @@ test('Immobile Mid (Gangplank) combo card does not claim "guarda escape"', () =>
   const snap = buildGameMathSnapshot(gpMid, s26Patch);
   const combined = (snap.tacticalPlan.combos ?? []).map((c) => c.actionText).join(' | ');
   assert.equal(/guarda escape/i.test(combined), false, `Immobile GP should not say "guarda escape", got: ${combined}`);
+});
+
+test('Support (UTILITY) Season 2026 6/6 route reserves slot 1 for Support item (3869) + Boots + 4 legendaries', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const supFull: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1900 },
+    activePlayer: { ...base.activePlayer, currentGold: 1800, level: 16, summonerName: 'Naut', riotIdGameName: 'Naut' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Naut',
+        riotIdGameName: 'Naut',
+        championName: 'Nautilus',
+        position: 'UTILITY',
+        level: 16,
+        scores: { kills: 1, deaths: 4, assists: 19, creepScore: 28, wardScore: 72 },
+        items: [
+          mkLiveItem(3869, 'Oposición Celestial', 0, 400),
+          mkLiveItem(3111, 'Botas de Mercurio', 1, 1250),
+          mkLiveItem(3190, 'Relicario de los Solari de Hierro', 2, 2200),
+          mkLiveItem(3109, 'Promesa del Caballero', 3, 2300),
+          mkLiveItem(3107, 'Redención', 4, 2300),
+          mkLiveItem(3050, 'Convergencia de Zeke', 5, 2200),
+          mkLiveItem(3364, 'Lente del Oráculo', 6, 0),
+          mkLiveItem(2055, 'Centinela de Control', 7, 75),
+          mkLiveItem(1208, 'Recompensa de misión de soporte', 8, 0),
+        ],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  assert.equal(isPlayerFullBuild(supFull.allPlayers[0], s26Patch), true);
+  const snap = buildGameMathSnapshot(supFull, s26Patch);
+  const routeNoStart = snap.buildRoute.filter((s) => s.stepLabel !== 'Inicio');
+
+  assert.equal(routeNoStart.length, 6, 'Support route must have exact 6 items (Soporte + Botas + 4 legendaries)');
+  assert.equal(routeNoStart[0].stepLabel, 'Soporte');
+  assert.equal(routeNoStart[0].itemId, 3869);
+  assert.equal(routeNoStart.every((s) => s.owned), true, 'All 6 Support build route items must be marked owned');
+
+  const eml = snap.earlyMidLateBuild;
+  assert.equal(eml.early.length, 2);
+  assert.equal(eml.mid.length, 2);
+  assert.equal(eml.late.length, 2);
+  assert.equal([...eml.early, ...eml.mid, ...eml.late].every((s) => s.owned), true);
+
+  assert.equal(snap.candidateItems.length, 1);
+  assert.ok(snap.candidateItems[0].itemId === 2138 || snap.candidateItems[0].itemId === 2139, 'Support full build must suggest Elixir');
+  assert.equal(snap.tacticalPlan.shouldBackNow, false);
+});
+
+test('ADC (BOTTOM) Season 2026 7th-slot route adds a 6th legendary until all 6 main slots are filled', () => {
+  const s26Patch = createSeason26TestPatch();
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const jinxFive: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 2100 },
+    activePlayer: { ...base.activePlayer, currentGold: 1500, level: 18, summonerName: 'Jinx', riotIdGameName: 'Jinx' },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        summonerName: 'Jinx',
+        riotIdGameName: 'Jinx',
+        championName: 'Jinx',
+        position: 'BOTTOM',
+        level: 18,
+        scores: { kills: 12, deaths: 3, assists: 8, creepScore: 290, wardScore: 22 },
+        items: [
+          mkLiveItem(6676, 'El Coleccionista', 0, 3000),
+          mkLiveItem(3508, 'Saqueador de Esencias', 1, 3050),
+          mkLiveItem(3036, 'Recuerdos de Lord Dominik', 2, 3300),
+          mkLiveItem(6699, 'Cicloespada Voltaica', 3, 3000),
+          mkLiveItem(3031, 'Filo del Infinito', 4, 3500),
+          mkLiveItem(3340, 'Centinela Invisible', 6, 0),
+          mkLiveItem(3171, 'Botas de Lucidez Carmesí', 7, 900),
+          mkLiveItem(1207, 'Recompensa de misión del carril inferior', 8, 0),
+        ],
+      },
+      ...base.allPlayers.filter((p) => p.team === 'CHAOS'),
+    ],
+  };
+
+  assert.equal(isPlayerFullBuild(jinxFive.allPlayers[0], s26Patch), false, '5 legendaries + Boots in slot 7 must not be full build');
+  const snapFive = buildGameMathSnapshot(jinxFive, s26Patch);
+  const routeNoStart = snapFive.buildRoute.filter((s) => s.stepLabel !== 'Inicio');
+
+  assert.equal(routeNoStart.length, 7, 'ADC with unlocked 7th slot must show 7 items (6 legendaries + Boots)');
+  const sixthStep = routeNoStart[routeNoStart.length - 1];
+  assert.equal(sixthStep.stepLabel, '6.º Extra');
+  assert.equal(sixthStep.owned, false);
+  assert.equal(sixthStep.isCurrentTarget, true);
+
+  assert.equal(snapFive.earlyMidLateBuild.early.length, 2);
+  assert.equal(snapFive.earlyMidLateBuild.mid.length, 2);
+  assert.equal(snapFive.earlyMidLateBuild.late.length, 3, 'LATE column should show 3 items when 7th slot is unlocked');
+
+  assert.ok(snapFive.candidateItems.length > 0, 'Must suggest 6th legendary or its components');
+  assert.equal(snapFive.candidateItems.some((c) => c.itemId === 2140), false, 'Must NOT suggest Elixir before 6th legendary is owned');
+
+  const jinxSix: LiveGameData = {
+    ...jinxFive,
+    allPlayers: jinxFive.allPlayers.map((p) =>
+      p.summonerName === 'Jinx'
+        ? { ...p, items: [...p.items, mkLiveItem(3094, 'Cañón de Fuego Rápido', 5, 2650)] }
+        : p,
+    ),
+  };
+
+  assert.equal(isPlayerFullBuild(jinxSix.allPlayers[0], s26Patch), true, '6 legendaries + Boots in slot 7 must be full build');
+  const snapSix = buildGameMathSnapshot(jinxSix, s26Patch);
+  assert.equal(snapSix.candidateItems.length, 1);
+  assert.equal(snapSix.candidateItems[0].itemId, 2140, 'Full 7-slot ADC must get ONLY Elixir de Furia (2140)');
 });

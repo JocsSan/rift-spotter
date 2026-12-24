@@ -153,6 +153,17 @@ function getOwnedBuildItems(me: LivePlayer, patchService: PatchSyncService): Liv
   return me.items.filter((i) => !isNonInventoryQuestOrTrinketItem(i, patchService));
 }
 
+function hasAdcExtraBootsSlot(me: LivePlayer, myRole: Role, patchService: PatchSyncService): boolean {
+  if (myRole === 'UTILITY') return false;
+  const hasBootsInExtraSlot = me.items.some((i) => {
+    if (i.slot < 7) return false;
+    const patchItem = patchService.getItemById(i.itemID);
+    return Boolean(patchItem?.isBoots && patchItem.goldTotal >= 900);
+  });
+  if (hasBootsInExtraSlot) return true;
+  return myRole === 'BOTTOM' && me.items.some((i) => i.itemID === 1207);
+}
+
 function getPlayerRoleFromQuestItem(player: LivePlayer): Role | null {
   for (const item of player.items) {
     const role = ROLE_QUEST_ROLE_BY_ITEM_ID[item.itemID];
@@ -765,6 +776,11 @@ export function computeBuildRoute(
 
   const tags = patchService.getChampionTags(me.championName);
   const isSupport = myRole === 'UTILITY';
+  const ownedSupportQuestItem = isSupport
+    ? nonTrinketItems.find((i) => SUPPORT_STARTER_IDS.has(i.itemID))
+    : undefined;
+  const adcExtraBootSlot = hasAdcExtraBootsSlot(me, myRole, patchService);
+  const targetCoreCount = isSupport ? 4 : adcExtraBootSlot ? 6 : 5;
   const isAp = tags.damageProfile === 'AP';
   const isTank = tags.isTank;
   const isCritBuild =
@@ -813,6 +829,7 @@ export function computeBuildRoute(
     patchService,
   ).filter(
     (id) =>
+      !SUPPORT_STARTER_IDS.has(id) &&
       (isSupport || !SUPPORT_ONLY_IDS.has(id)) &&
       patchService.isValidItemId(id) &&
       // Filter out niche Anti-Shield (Serpent's Fang) unless enemy actually has meaningful shields or player already owns it
@@ -857,7 +874,7 @@ export function computeBuildRoute(
     const targetIdx = plannedCorePool.findIndex((id, idx) => idx >= preferSlot && !ownedIds.has(id));
     if (targetIdx !== -1) {
       plannedCorePool[targetIdx] = itemId;
-    } else if (plannedCorePool.length < 5) {
+    } else if (plannedCorePool.length < targetCoreCount) {
       plannedCorePool.push(itemId);
     }
     dynamicTagById.set(itemId, tagLabel);
@@ -898,52 +915,109 @@ export function computeBuildRoute(
     injectReactiveItem(3135, '🔮 PEN. MÁGICA', 3);
   }
 
-  const finalCore = deduplicateExclusiveItemList(plannedCorePool, [], patchService).slice(0, 5);
+  let dedupedCore = deduplicateExclusiveItemList(plannedCorePool, [], patchService);
+  if (adcExtraBootSlot && dedupedCore.length < 6) {
+    const adcExtraCandidates = [3031, 6676, 3036, 3094, 3072, 3026, 6673, 3046];
+    for (const extraId of adcExtraCandidates) {
+      if (dedupedCore.length >= 6) break;
+      if (dedupedCore.includes(extraId)) continue;
+      if (!patchService.isValidItemId(extraId)) continue;
+      if (hasMutualExclusivityConflict(extraId, dedupedCore, patchService, { allowMultipleTearInPlan: true })) continue;
+      dedupedCore.push(extraId);
+    }
+  }
+  const finalCore = dedupedCore.slice(0, targetCoreCount);
 
   const rawSteps: Array<{ label: string; itemId: number; customOwned?: boolean; dynamicTag?: string }> = [];
   if (plan.starterIds[0]) {
     rawSteps.push({
       label: 'Inicio',
       itemId: plan.starterIds[0],
-      customOwned: ownedIds.has(plan.starterIds[0]) || mainSlotItems.length > 0 || liveData.gameData.gameTime > 150,
+      customOwned:
+        ownedIds.has(plan.starterIds[0]) ||
+        Boolean(ownedSupportQuestItem) ||
+        mainSlotItems.length > 0 ||
+        liveData.gameData.gameTime > 150,
     });
-  }
-  if (finalCore[0]) {
-    rawSteps.push({ label: '1.º Core', itemId: finalCore[0], dynamicTag: dynamicTagById.get(finalCore[0]) });
   }
   const effectiveBootsId = ownedBootsItem?.itemID ?? plan.bootsId;
-  if (effectiveBootsId) {
+  const bootsDynamicTag =
+    !hasUpgradedBoots && effectiveBootsId === 3111 && threatAnalysis.apThreatPct >= 54
+      ? '🛡️ ANTI-AP'
+      : !hasUpgradedBoots && effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 62
+        ? '🛡️ ANTI-AD'
+        : undefined;
+
+  if (isSupport) {
     rawSteps.push({
-      label: 'Botas',
-      itemId: effectiveBootsId,
-      customOwned: hasUpgradedBoots,
-      dynamicTag:
-        !hasUpgradedBoots && effectiveBootsId === 3111 && threatAnalysis.apThreatPct >= 54
-          ? '🛡️ ANTI-AP'
-          : !hasUpgradedBoots && effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 62
-            ? '🛡️ ANTI-AD'
-            : undefined,
+      label: 'Soporte',
+      itemId: ownedSupportQuestItem?.itemID ?? 3865,
+      customOwned: Boolean(ownedSupportQuestItem),
+      dynamicTag: ownedSupportQuestItem && ownedSupportQuestItem.itemID >= 3869 ? '✨ EVOLUCIONADO' : undefined,
     });
-  }
-  if (finalCore[1]) {
-    rawSteps.push({ label: '2.º Core', itemId: finalCore[1], dynamicTag: dynamicTagById.get(finalCore[1]) });
-  }
-  if (finalCore[2]) {
-    rawSteps.push({ label: '3.º Core', itemId: finalCore[2], dynamicTag: dynamicTagById.get(finalCore[2]) });
-  }
-  if (finalCore[3]) {
-    rawSteps.push({
-      label: dynamicTagById.get(finalCore[3]) ? '4.º Situac.' : '4.º Core',
-      itemId: finalCore[3],
-      dynamicTag: dynamicTagById.get(finalCore[3]),
-    });
-  }
-  if (finalCore[4]) {
-    rawSteps.push({
-      label: dynamicTagById.get(finalCore[4]) ? '5.º Situac.' : '5.º Late',
-      itemId: finalCore[4],
-      dynamicTag: dynamicTagById.get(finalCore[4]),
-    });
+    if (effectiveBootsId) {
+      rawSteps.push({
+        label: 'Botas',
+        itemId: effectiveBootsId,
+        customOwned: hasUpgradedBoots,
+        dynamicTag: bootsDynamicTag,
+      });
+    }
+    if (finalCore[0]) {
+      rawSteps.push({ label: '1.º Core', itemId: finalCore[0], dynamicTag: dynamicTagById.get(finalCore[0]) });
+    }
+    if (finalCore[1]) {
+      rawSteps.push({ label: '2.º Core', itemId: finalCore[1], dynamicTag: dynamicTagById.get(finalCore[1]) });
+    }
+    if (finalCore[2]) {
+      rawSteps.push({ label: '3.º Core', itemId: finalCore[2], dynamicTag: dynamicTagById.get(finalCore[2]) });
+    }
+    if (finalCore[3]) {
+      rawSteps.push({
+        label: dynamicTagById.get(finalCore[3]) ? '4.º Situac.' : '4.º Late',
+        itemId: finalCore[3],
+        dynamicTag: dynamicTagById.get(finalCore[3]),
+      });
+    }
+  } else {
+    if (finalCore[0]) {
+      rawSteps.push({ label: '1.º Core', itemId: finalCore[0], dynamicTag: dynamicTagById.get(finalCore[0]) });
+    }
+    if (effectiveBootsId) {
+      rawSteps.push({
+        label: 'Botas',
+        itemId: effectiveBootsId,
+        customOwned: hasUpgradedBoots,
+        dynamicTag: bootsDynamicTag,
+      });
+    }
+    if (finalCore[1]) {
+      rawSteps.push({ label: '2.º Core', itemId: finalCore[1], dynamicTag: dynamicTagById.get(finalCore[1]) });
+    }
+    if (finalCore[2]) {
+      rawSteps.push({ label: '3.º Core', itemId: finalCore[2], dynamicTag: dynamicTagById.get(finalCore[2]) });
+    }
+    if (finalCore[3]) {
+      rawSteps.push({
+        label: dynamicTagById.get(finalCore[3]) ? '4.º Situac.' : '4.º Core',
+        itemId: finalCore[3],
+        dynamicTag: dynamicTagById.get(finalCore[3]),
+      });
+    }
+    if (finalCore[4]) {
+      rawSteps.push({
+        label: dynamicTagById.get(finalCore[4]) ? '5.º Situac.' : '5.º Late',
+        itemId: finalCore[4],
+        dynamicTag: dynamicTagById.get(finalCore[4]),
+      });
+    }
+    if (adcExtraBootSlot && finalCore[5]) {
+      rawSteps.push({
+        label: '6.º Extra',
+        itemId: finalCore[5],
+        dynamicTag: dynamicTagById.get(finalCore[5]) ?? '⚡ 7.º SLOT',
+      });
+    }
   }
 
   let markedTarget = false;
@@ -1317,9 +1391,11 @@ export function computeEarlyMidLateBuild(
   const coreOnly = buildRoute.filter((s) => s.stepLabel !== 'Inicio');
   const existingIds = new Set(coreOnly.map((s) => s.itemId));
 
-  // Ensure we always have 6 final items when possible (1st Core + Boots | 2nd + 3rd | 4th + 5th)
+  // Ensure we always have 6 final items (or 7 when ADC unlocks the Season 2026 extra Boots slot)
+  const adcExtraBootSlot = hasAdcExtraBootsSlot(me, myRole, patchService);
+  const targetTotal = adcExtraBootSlot ? 7 : 6;
   const padded = [...coreOnly];
-  if (padded.length < 6) {
+  if (padded.length < targetTotal) {
     const plan = getOrderedChampionBuildPlan(
       {
         championName: me.championName,
@@ -1334,15 +1410,16 @@ export function computeEarlyMidLateBuild(
     );
     const extras = [...plan.coreRouteIds, ...plan.situationalIds];
     for (const id of extras) {
-      if (padded.length >= 6) break;
+      if (padded.length >= targetTotal) break;
       if (existingIds.has(id)) continue;
+      if (SUPPORT_STARTER_IDS.has(id)) continue;
       if (myRole !== 'UTILITY' && SUPPORT_ONLY_IDS.has(id)) continue;
       if (hasMutualExclusivityConflict(id, existingIds, patchService, { allowMultipleTearInPlan: true })) continue;
       const item = patchService.getItemById(id);
       if (!item || !item.purchasable) continue;
       existingIds.add(id);
       padded.push({
-        stepLabel: `${padded.length}.º Late`,
+        stepLabel: adcExtraBootSlot && padded.length === 6 ? '6.º Extra' : `${padded.length}.º Late`,
         itemId: item.id,
         name: item.name,
         goldTotal: item.goldTotal,
@@ -1356,7 +1433,7 @@ export function computeEarlyMidLateBuild(
   return {
     early: padded.slice(0, 2),
     mid: padded.slice(2, 4),
-    late: padded.slice(4, 6),
+    late: padded.slice(4, targetTotal),
   };
 }
 
