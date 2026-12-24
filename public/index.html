@@ -8,114 +8,113 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/styles.css?v=35" />
+    <link rel="stylesheet" href="/styles.css?v=36" />
     <title>Rift Spotter · Cockpit Táctico</title>
   </head>
   <body>
     <main class="app-shell">
-      <!-- Top Bar with Free Latino Neural Voice Controls -->
-      <header class="card topbar">
-        <div class="brand">
-          <span class="brand-title">⚔️ Rift Spotter · Cockpit Táctico</span>
-          <span id="connStatus" class="brand-sub">Conectando con tu PC...</span>
-        </div>
-        <div class="voice-controls">
-          <select id="voiceSelect" class="voice-select" title="Voz neural latina"></select>
-          <button id="voiceToggleBtn" class="btn btn-voice-off" type="button">🔇 Voz: OFF</button>
+      <!-- Option A · Frameless Top Phase Navigation Bar -->
+      <header class="mp-topbar">
+        <nav class="mp-phase-tabs" id="mpPhaseTabs" aria-label="Fases">
+          <button type="button" class="mp-phase-tab" data-phase-tab="champ_select">Selección</button>
+          <button type="button" class="mp-phase-tab" data-phase-tab="in_game">En partida</button>
+          <button type="button" class="mp-phase-tab active" data-phase-tab="post_game">Post-partida</button>
+        </nav>
+        <div class="mp-top-actions">
+          <button id="voiceToggleBtn" class="mp-icon-btn" type="button" title="Voz del copiloto">🔇</button>
         </div>
       </header>
+      <div class="mp-status-strip">
+        <span id="connStatus" class="mp-status-text">Conectando con tu PC...</span>
+        <select id="voiceSelect" class="mp-voice-mini" title="Voz neural latina"></select>
+      </div>
 
-      <!-- Home / Tier List Dashboard (Shown when NOT in Champ Select or In-Game) -->
-      <section id="idleView" style="display: flex; flex-direction: column; gap: 9px;">
-        <div class="card">
-          <div class="section-header" style="margin-bottom: 6px;">
-            <span class="advice-headline" style="margin-bottom: 0; font-size: 15px;">🏠 Inicio · Tu Pool y Meta</span>
-            <button id="syncHomeBtn" class="btn btn-sm" type="button">↻ Sync</button>
+      <!-- Post-Partida / Home View (1:1 Option A Magic Patterns) -->
+      <section id="idleView" class="mp-screen">
+        <div class="mp-postgame-wrap hidden" id="macroCoachCard"></div>
+
+        <button id="prepMatchBtn" class="mp-primary-cta" type="button">Preparar otra partida</button>
+
+        <!-- Expandable Pool, Meta & Sync Drawer (cleanly tucked below the CTA) -->
+        <div id="homePrepDrawer" class="mp-prep-drawer hidden">
+          <div class="mp-section-head">
+            <span class="mp-section-title">Tu Pool y Meta</span>
+            <button id="syncHomeBtn" class="mp-ghost-btn" type="button">↻ Sync</button>
           </div>
-          <div class="badges" id="idleBadges"></div>
-        </div>
+          <div class="badges" id="idleBadges" style="margin-bottom: 10px;"></div>
 
-        <div class="card postgame-macro-card hidden" id="macroCoachCard"></div>
-
-        <div class="home-role-tabs" id="homeRoleTabs">
-          <button type="button" class="home-role-btn active" data-home-role="ALL">Todos</button>
-          <button type="button" class="home-role-btn" data-home-role="TOP">⚔️ Top</button>
-          <button type="button" class="home-role-btn" data-home-role="JUNGLE">🌲 JG</button>
-          <button type="button" class="home-role-btn" data-home-role="MIDDLE">✨ Mid</button>
-          <button type="button" class="home-role-btn" data-home-role="BOTTOM">🏹 ADC</button>
-          <button type="button" class="home-role-btn" data-home-role="UTILITY">🛡️ Sup</button>
-        </div>
-
-        <div class="card" id="homeMyPoolCard">
-          <div class="section-header" style="margin-bottom: 7px;">
-            <span class="section-title">⭐ TUS MEJORES CAMPEONES</span>
-            <span id="homePoolMeta" class="muted" style="font-size: 10px; font-weight: 700;"></span>
+          <div class="home-role-tabs" id="homeRoleTabs">
+            <button type="button" class="home-role-btn active" data-home-role="ALL">Todos</button>
+            <button type="button" class="home-role-btn" data-home-role="TOP">Top</button>
+            <button type="button" class="home-role-btn" data-home-role="JUNGLE">Jungla</button>
+            <button type="button" class="home-role-btn" data-home-role="MIDDLE">Medio</button>
+            <button type="button" class="home-role-btn" data-home-role="BOTTOM">Tirador</button>
+            <button type="button" class="home-role-btn" data-home-role="UTILITY">Soporte</button>
           </div>
-          <div id="homeMyPoolList" class="home-card-list"></div>
-        </div>
 
-        <div class="card pool-gap-card hidden" id="poolGapCard"></div>
-
-        <div class="card" id="homeMetaCard">
-          <div class="section-header" style="margin-bottom: 7px;">
-            <span class="section-title">🔥 TIER LIST DEL META</span>
-            <span id="homeMetaSubtitle" class="muted" style="font-size: 10px; font-weight: 700;"></span>
+          <div class="mp-subsection" id="homeMyPoolCard">
+            <div class="mp-section-head">
+              <span class="mp-section-title">Tus mejores campeones</span>
+              <span id="homePoolMeta" class="muted" style="font-size: 11px;"></span>
+            </div>
+            <div id="homeMyPoolList" class="home-card-list"></div>
           </div>
-          <div id="homeMetaList" class="tier-list"></div>
+
+          <div class="mp-subsection pool-gap-card hidden" id="poolGapCard"></div>
+
+          <div class="mp-subsection" id="homeMetaCard">
+            <div class="mp-section-head">
+              <span class="mp-section-title">Tier list del meta</span>
+              <span id="homeMetaSubtitle" class="muted" style="font-size: 11px;"></span>
+            </div>
+            <div id="homeMetaList" class="tier-list"></div>
+          </div>
         </div>
       </section>
 
-      <!-- Champ Select View -->
-      <section id="champSelectView" class="hidden" style="display: flex; flex-direction: column; gap: 10px;">
-        <div class="card">
-          <div class="advice-meta">
-            <span id="csPhaseLabel">SELECCIÓN EN VIVO</span>
-            <span id="csRoleLabel" style="color: var(--cyan); font-weight: 800;">ROL: -</span>
-          </div>
-          <div class="role-override-bar" data-role-bar>
-            <span class="role-bar-lbl">🎯 Tu línea:</span>
-            <div class="role-pill-row">
-              <button type="button" class="role-pill active" data-role-override="AUTO">Auto</button>
-              <button type="button" class="role-pill" data-role-override="TOP">TOP</button>
-              <button type="button" class="role-pill" data-role-override="JUNGLE">JG</button>
-              <button type="button" class="role-pill" data-role-override="MIDDLE">MID</button>
-              <button type="button" class="role-pill" data-role-override="BOTTOM">ADC</button>
-              <button type="button" class="role-pill" data-role-override="UTILITY">SUP</button>
+      <!-- Champ Select View (1:1 Option A Magic Patterns) -->
+      <section id="champSelectView" class="hidden mp-screen">
+        <div class="mp-cs-header">
+          <div class="mp-cs-title-row">
+            <div>
+              <div class="mp-cs-title" id="csChampLabel">Te toca elegir campeón</div>
+              <div class="mp-cs-sub"><span id="csPhaseLabel">SELECCIÓN EN VIVO</span> · <span id="csRoleLabel" style="color: var(--cyan);">ROL: -</span></div>
             </div>
-          </div>
-          <div class="cs-hero-row">
-            <img id="csChampImg" alt="Campeón" class="hero-avatar hidden" />
-            <div class="advice-headline" id="csChampLabel" style="margin-bottom: 0;">Esperando selección...</div>
-          </div>
-          <div id="csSkillSummary" class="skill-callout hidden" style="margin-bottom: 8px; font-size: 12px;"></div>
-
-          <div id="autoSetupBanner" class="auto-banner" style="margin-bottom: 10px; flex-wrap: wrap;">
-            <div id="autoSetupText" style="flex: 1; min-width: 180px;">
-              ⚡ <strong>Cero clics:</strong> elige campeón en LoL y se cargan solas Runas, Ruta de Tienda y Hechizos.
-            </div>
-            <div style="display: flex; gap: 5px; flex-shrink: 0;">
-              <button id="toggleAutoSetupBtn" class="btn btn-sm" type="button">Runas: ON</button>
-              <button id="toggleAutoSpellsBtn" class="btn btn-sm" type="button">Hechizos: ON</button>
-              <button id="manualSyncSetupBtn" class="btn btn-sm" type="button" title="Forzar recarga">↻</button>
-            </div>
+            <img id="csChampImg" alt="Campeón" class="cockpit-avatar hidden" />
           </div>
 
-          <div class="badges" id="csAlerts"></div>
+          <div class="cockpit-role-grid" data-role-bar style="margin-top: 10px;">
+            <button type="button" class="role-pill active" data-role-override="AUTO">Auto</button>
+            <button type="button" class="role-pill" data-role-override="TOP">Top</button>
+            <button type="button" class="role-pill" data-role-override="JUNGLE">Jungla</button>
+            <button type="button" class="role-pill" data-role-override="MIDDLE">Medio</button>
+            <button type="button" class="role-pill" data-role-override="BOTTOM">Tirador</button>
+            <button type="button" class="role-pill" data-role-override="UTILITY">Soporte</button>
+          </div>
         </div>
 
-        <div id="csBansCard" class="card cs-bans-card hidden">
-          <div class="section-header">
-            <span class="section-title">🚫 Bans Recomendados</span>
-          </div>
+        <div id="csSkillSummary" class="mp-note-line hidden"></div>
+        <div class="badges" id="csAlerts"></div>
+
+        <div class="mp-cs-section">
+          <div class="mp-section-title" id="csSuggestionsTitle" style="margin-bottom: 8px;">Tus mejores opciones</div>
+          <div id="csSuggestions" class="option-list"></div>
+        </div>
+
+        <div id="csBansCard" class="mp-cs-section hidden">
+          <div class="mp-section-title" style="margin-bottom: 8px;">Bans recomendados</div>
           <div id="csBansList" class="cs-bans-list"></div>
         </div>
 
-        <div class="card">
-          <div class="section-header">
-            <span class="section-title" id="csSuggestionsTitle">🎯 Picks Recomendados (Tu Cuenta + % Meta)</span>
+        <div id="autoSetupBanner" class="mp-setup-bar">
+          <div id="autoSetupText" class="mp-setup-text">Auto-runas, tienda y hechizos activos</div>
+          <div class="mp-setup-btns">
+            <button id="toggleAutoSetupBtn" class="mp-ghost-btn" type="button">Runas: ON</button>
+            <button id="toggleAutoSpellsBtn" class="mp-ghost-btn" type="button">Hechizos: ON</button>
           </div>
-          <div id="csSuggestions" class="option-list"></div>
         </div>
+
+        <button id="manualSyncSetupBtn" class="mp-primary-cta" type="button">✓ Aplicar runas y build en LoL</button>
       </section>
 
       <!-- In-Game View: Option A · Cockpit Táctico (3-Tab Zero-Scroll Mobile + 2-Col Desktop) -->
@@ -343,6 +342,6 @@
       </footer>
     </main>
 
-    <script src="/app.js?v=35"></script>
+    <script src="/app.js?v=36"></script>
   </body>
 </html>

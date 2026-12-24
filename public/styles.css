@@ -2878,6 +2878,246 @@ body {
   line-height: 1.25;
 }
 
+/* ==========================================================================
+   MAGIC PATTERNS OPTION A · FRAMELESS SHELL, TOP PHASE TABS & CTA
+   ========================================================================== */
+.app-shell {
+  max-width: 520px;
+  padding: 0 16px 84px;
+  gap: 0;
+}
+
+@media (min-width: 900px) {
+  .app-shell {
+    max-width: 880px;
+  }
+}
+
+.mp-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 46px;
+  border-bottom: 1px solid var(--cockpit-line);
+  background: var(--cockpit-bg);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+
+.mp-phase-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 20px;
+  height: 100%;
+}
+
+.mp-phase-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--cockpit-muted);
+  font-family: var(--font-cockpit);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 0 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.mp-phase-tab.active {
+  color: var(--cockpit-text);
+  border-bottom-color: var(--cockpit-mint);
+}
+
+.mp-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mp-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--cockpit-line);
+  background: var(--cockpit-panel);
+  color: var(--cockpit-text);
+  font-size: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mp-icon-btn.btn-voice-on {
+  border-color: var(--cockpit-mint);
+  color: var(--cockpit-mint);
+}
+
+.mp-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--cockpit-line);
+  margin-bottom: 14px;
+}
+
+.mp-status-text {
+  font-size: 11px;
+  color: var(--cockpit-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-voice-mini {
+  background: transparent;
+  border: 1px solid var(--cockpit-line);
+  border-radius: 6px;
+  color: var(--cockpit-muted);
+  font-size: 11px;
+  padding: 2px 6px;
+  max-width: 145px;
+}
+
+.mp-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mp-postgame-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mp-primary-cta {
+  width: 100%;
+  height: 48px;
+  border: none;
+  border-radius: 10px;
+  background: var(--cockpit-mint);
+  color: var(--cockpit-bg);
+  font-family: var(--font-cockpit);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-top: 6px;
+}
+
+.mp-primary-cta:active {
+  opacity: 0.88;
+}
+
+.mp-ghost-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--cockpit-line);
+  background: var(--cockpit-panel);
+  color: var(--cockpit-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mp-prep-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--cockpit-line);
+}
+
+.mp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.mp-section-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--cockpit-text);
+}
+
+.mp-subsection {
+  padding-top: 12px;
+  border-top: 1px solid var(--cockpit-line);
+}
+
+.mp-cs-header {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--cockpit-line);
+}
+
+.mp-cs-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mp-cs-title {
+  font-family: var(--font-cockpit-num);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--cockpit-text);
+}
+
+.mp-cs-sub {
+  font-size: 12px;
+  color: var(--cockpit-muted);
+  margin-top: 3px;
+}
+
+.mp-cs-section {
+  padding-top: 10px;
+  border-top: 1px solid var(--cockpit-line);
+}
+
+.mp-note-line {
+  font-size: 13px;
+  color: var(--cockpit-muted);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--cockpit-panel);
+  border: 1px solid var(--cockpit-line);
+}
+
+.mp-setup-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--cockpit-panel);
+  border: 1px solid var(--cockpit-line);
+}
+
+.mp-setup-text {
+  font-size: 12px;
+  color: var(--cockpit-muted);
+}
+
+.mp-setup-btns {
+  display: flex;
+  gap: 6px;
+}
+
+
 
 
 

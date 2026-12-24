@@ -93,12 +93,15 @@ function selectLatinoBrowserVoice() {
 
 function updateVoiceBtnUi() {
   const btn = el('voiceToggleBtn');
+  if (!btn) return;
   if (voiceEnabled) {
-    btn.textContent = '🔊 Voz: ON';
-    btn.className = 'btn btn-voice-on';
+    btn.textContent = '🔊';
+    btn.title = 'Voz: ON (toca para silenciar)';
+    btn.className = 'mp-icon-btn btn-voice-on';
   } else {
-    btn.textContent = '🔇 Voz: OFF';
-    btn.className = 'btn btn-voice-off';
+    btn.textContent = '🔇';
+    btn.title = 'Voz: OFF (toca para activar)';
+    btn.className = 'mp-icon-btn btn-voice-off';
   }
 }
 
@@ -1744,6 +1747,11 @@ function renderState(state) {
   el('inGameView').classList.toggle('hidden', !isInGame);
   el('laneRadarCard').classList.toggle('hidden', !isInGame);
 
+  const activePhase = isInGame ? 'in_game' : isChampSelect ? 'champ_select' : 'post_game';
+  document.querySelectorAll('#mpPhaseTabs .mp-phase-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.phaseTab === activePhase);
+  });
+
   if (!isChampSelect && !isInGame) {
     const badges = el('idleBadges');
     badges.innerHTML = '';
@@ -2104,6 +2112,44 @@ function connectWebSocket() {
     setTimeout(connectWebSocket, 2500);
   };
 }
+
+const prepMatchBtn = el('prepMatchBtn');
+const homePrepDrawer = el('homePrepDrawer');
+if (prepMatchBtn && homePrepDrawer) {
+  prepMatchBtn.addEventListener('click', () => {
+    const isHidden = homePrepDrawer.classList.toggle('hidden');
+    prepMatchBtn.textContent = isHidden ? 'Preparar otra partida' : 'Ocultar Tu Pool y Meta';
+    if (!isHidden) {
+      homePrepDrawer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+}
+
+document.querySelectorAll('#mpPhaseTabs .mp-phase-tab').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const target = btn.dataset.phaseTab;
+    const isLiveReal =
+      currentState &&
+      !currentState.demoScenario &&
+      (currentState.mode === 'IN_GAME' || currentState.mode === 'CHAMP_SELECT');
+    if (isLiveReal) return;
+    const scenario =
+      target === 'champ_select'
+        ? 'champ_select_demo'
+        : target === 'in_game'
+          ? 'jungle_midgame'
+          : 'off';
+    try {
+      await fetch('/api/demo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scenario }),
+      });
+    } catch {
+      // ignore network error
+    }
+  });
+});
 
 fetch('/api/status')
   .then((r) => r.json())
