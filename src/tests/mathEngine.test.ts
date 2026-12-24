@@ -1054,6 +1054,32 @@ test('Level-1 Starter Items: suggests starter even if player already holds a war
   assert.equal(snap.buildRoute[0]?.owned, false);
 });
 
+test('computeTowerState parses Season 16 Riot Turret_TOrder/Turret_TChaos_L{0|1|2}_P{2|3} event names accurately', () => {
+  const jgBase = getDemoScenario('jungle_midgame').liveData;
+  assert.ok(jgBase);
+  const s16Data = {
+    ...jgBase,
+    gameData: { ...jgBase.gameData, gameTime: 1300 },
+    events: {
+      Events: [
+        { EventID: 1, EventName: 'TurretKilled', EventTime: 941, TurretKilled: 'Turret_TChaos_L2_P3_2521511112_0_1073742026' },
+        { EventID: 2, EventName: 'TurretKilled', EventTime: 1006, TurretKilled: 'Turret_TOrder_L1_P3_1242677625_0_1073742037' },
+        { EventID: 3, EventName: 'TurretKilled', EventTime: 1080, TurretKilled: 'Turret_TChaos_L0_P3_511845594_0_1073742040' },
+        { EventID: 4, EventName: 'TurretKilled', EventTime: 1190, TurretKilled: 'Turret_TOrder_L2_P3_1509986696_0_1073741864' },
+        { EventID: 5, EventName: 'TurretKilled', EventTime: 1262, TurretKilled: 'Turret_TOrder_L1_P2_1225900006_0_1073741867' },
+      ],
+    },
+  };
+  const snap = buildGameMathSnapshot(s16Data, patchService);
+  assert.equal(snap.towerState.allyTowersStanding, 8);
+  assert.equal(snap.towerState.enemyTowersStanding, 9);
+  assert.equal(snap.towerState.byLane.TOP.enemyT1Alive, false);
+  assert.equal(snap.towerState.byLane.MIDDLE.allyT1Alive, false);
+  assert.equal(snap.towerState.byLane.MIDDLE.allyDown, 2);
+  assert.equal(snap.towerState.byLane.BOTTOM.allyT1Alive, false);
+  assert.equal(snap.towerState.byLane.BOTTOM.enemyT1Alive, false);
+});
+
 
 
 

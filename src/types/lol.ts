@@ -138,6 +138,7 @@ export interface LiveEvent {
   DragonType?: string;
   Stolen?: string;
   TurretKilled?: string;
+  InhibKilled?: string;
 }
 
 export interface LiveGameData {

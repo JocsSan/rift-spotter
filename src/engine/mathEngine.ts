@@ -923,36 +923,58 @@ export function computeTowerState(liveData: LiveGameData): TowerStateSummary {
   let totalAllyDown = 0;
   let totalEnemyDown = 0;
 
+  const seenTurretKeys = new Set<string>();
+  const latestNexusKillByKey = new Map<string, { team: 'ORDER' | 'CHAOS'; eventTime: number }>();
+
   for (const ev of liveData.events?.Events ?? []) {
     if (ev.EventName !== 'TurretKilled' || !ev.TurretKilled) continue;
     const raw = ev.TurretKilled;
-    const turretTeam: 'ORDER' | 'CHAOS' | null = raw.includes('_T1_')
-      ? 'ORDER'
-      : raw.includes('_T2_')
-        ? 'CHAOS'
-        : null;
+    const turretTeam: 'ORDER' | 'CHAOS' | null =
+      raw.includes('_T1_') || raw.includes('_TOrder_') || raw.includes('_T100_')
+        ? 'ORDER'
+        : raw.includes('_T2_') || raw.includes('_TChaos_') || raw.includes('_T200_')
+          ? 'CHAOS'
+          : null;
     if (!turretTeam) continue;
+
+    const isNexusTurret = /_C_0[12]_|_P[45]_|Nexus/i.test(raw);
+    if (isNexusTurret) {
+      latestNexusKillByKey.set(raw, { team: turretTeam, eventTime: ev.EventTime });
+      continue;
+    }
+
+    if (seenTurretKeys.has(raw)) continue;
+    seenTurretKeys.add(raw);
 
     const isAllyTurret = turretTeam === myTeam;
     if (isAllyTurret) totalAllyDown += 1;
     else totalEnemyDown += 1;
 
-    const lane: 'TOP' | 'MIDDLE' | 'BOTTOM' | null = raw.includes('_L_')
-      ? 'TOP'
-      : raw.includes('_C_')
-        ? 'MIDDLE'
-        : raw.includes('_R_')
-          ? 'BOTTOM'
-          : null;
+    const lane: 'TOP' | 'MIDDLE' | 'BOTTOM' | null =
+      raw.includes('_L_') || raw.includes('_L0_')
+        ? 'TOP'
+        : raw.includes('_C_') || raw.includes('_L1_')
+          ? 'MIDDLE'
+          : raw.includes('_R_') || raw.includes('_L2_')
+            ? 'BOTTOM'
+            : null;
     if (!lane) continue;
 
-    const isOuterT1 = raw.includes('_03_') || raw.includes('Outer');
+    const isOuterT1 = raw.includes('_03_') || raw.includes('_P3_') || raw.includes('Outer');
     if (isAllyTurret) {
       byLane[lane].allyDown += 1;
       if (isOuterT1) byLane[lane].allyT1Alive = false;
     } else {
       byLane[lane].enemyDown += 1;
       if (isOuterT1) byLane[lane].enemyT1Alive = false;
+    }
+  }
+
+  // Count Nexus turrets currently down (they respawn after 180s in modern LoL)
+  for (const { team, eventTime } of latestNexusKillByKey.values()) {
+    if (gameTimeSec - Math.floor(eventTime) < 180) {
+      if (team === myTeam) totalAllyDown += 1;
+      else totalEnemyDown += 1;
     }
   }
 
@@ -2308,13 +2330,20 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
   const inhibKills = events.filter((e) => e.EventName === 'InhibKilled');
   const latestInhibByKey = new Map<string, number>();
   for (const ev of inhibKills) {
-    const key = ev.TurretKilled ?? `inhib_${ev.EventID}`;
+    const key = ev.InhibKilled ?? ev.TurretKilled ?? `inhib_${ev.EventID}`;
     latestInhibByKey.set(key, ev.EventTime);
   }
   for (const [key, killTime] of latestInhibByKey.entries()) {
     const rem = Math.floor(killTime) + 300 - gameTime;
     if (rem > 0) {
-      const laneTag = key.includes('_L_') ? 'Top' : key.includes('_C_') ? 'Mid' : key.includes('_R_') ? 'Bot' : '';
+      const laneTag =
+        key.includes('_L_') || key.includes('_L0_')
+          ? 'Top'
+          : key.includes('_C_') || key.includes('_L1_')
+            ? 'Mid'
+            : key.includes('_R_') || key.includes('_L2_')
+              ? 'Bot'
+              : '';
       timers.push({
         id: `inhib_${key}`,
         label: laneTag ? `Inhib ${laneTag}` : 'Inhibidor',
@@ -2332,7 +2361,7 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
     (e) =>
       e.EventName === 'TurretKilled' &&
       typeof e.TurretKilled === 'string' &&
-      /_C_0[12]_/i.test(e.TurretKilled),
+      /_C_0[12]_|_P[45]_|Nexus/i.test(e.TurretKilled),
   );
   const latestNexusByKey = new Map<string, number>();
   for (const ev of nexusTurretKills) {
