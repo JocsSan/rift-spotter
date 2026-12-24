@@ -189,6 +189,8 @@ export interface EnemyThreatEntry {
   assists: number;
   itemGoldSpent: number;
   damageProfile: DamageProfile;
+  detectedBuildLabel?: string;
+  isOffMetaBuild?: boolean;
   threatWeight: number;
   highHealing: boolean;
   isTank: boolean;
@@ -205,6 +207,7 @@ export interface ThreatAnalysis {
   needsArmorPen: boolean;
   needsMagicPen: boolean;
   healingThreatScore: number;
+  offMetaAlerts?: string[];
   topEnemyThreats: EnemyThreatEntry[];
   enemies: EnemyThreatEntry[];
 }
@@ -400,6 +403,16 @@ export interface BuildRouteStep {
   dynamicTag?: string;
 }
 
+export interface BuildAlternativeOption {
+  itemId: number;
+  name: string;
+  goldTotal: number;
+  iconUrl: string;
+  badge: string;
+  whenToBuy: string;
+  replacesItemName?: string;
+}
+
 export interface GameMathSnapshot {
   patchVersion: string;
   dataSource?: string;gameTimeSec: number;
@@ -433,6 +446,7 @@ export interface GameMathSnapshot {
     mid: BuildRouteStep[];
     late: BuildRouteStep[];
   };
+  buildAlternatives?: BuildAlternativeOption[];
   candidateItems: CandidateItem[];
   recentObjectives: string[];
 }

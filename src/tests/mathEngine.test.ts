@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hasMutualExclusivityConflict } from '../engine/itemExclusivity.js';
+import { deduplicateExclusiveItemList, hasMutualExclusivityConflict } from '../engine/itemExclusivity.js';
 import {
   analyzeDraftComposition,
   buildDeterministicFallbackAdvice,
@@ -832,4 +832,204 @@ test('GankRiskAssessment tracks Ally Jungler gank window (READY near Top, BUSY_O
   };
   const snapDanger = buildGameMathSnapshot(dangerLaneGame, patchService);
   assert.equal(snapDanger.gankRisk?.allyJungler?.status, 'DANGER_1V2');
+});
+
+test('Spellblade exclusivity blocks Trinity + Essence Reaver, Season 2026 allows multi-Tear, and Crit TOP swaps LDR -> Mortal Reminder', () => {
+  // 1. Spellblade ("Brillo"): Trinity (3078) + Essence Reaver (3508) strictly conflict, while Sheen (3057) upgrades cleanly
+  assert.equal(hasMutualExclusivityConflict(3508, [3078], patchService), true);
+  assert.equal(hasMutualExclusivityConflict(3078, [3508], patchService), true);
+  assert.equal(hasMutualExclusivityConflict(3078, [3057], patchService), false);
+  assert.equal(hasMutualExclusivityConflict(3508, [3057], patchService), false);
+
+  // 2. Season 2026 Multi-Tear rule: full build plans allow 2 Tear upgrades, and stacked Muramana (3042) allows buying another Tear
+  assert.deepEqual(deduplicateExclusiveItemList([3004, 3003], [], patchService), [3004, 3003]);
+  assert.equal(hasMutualExclusivityConflict(3003, [3042], patchService), false);
+  assert.equal(hasMutualExclusivityConflict(3070, [3042], patchService), false);
+  // Holding unstacked Manamune (3004) blocks simultaneously buying unstacked Archangel's (3003) in live shop
+  assert.equal(hasMutualExclusivityConflict(3003, [3004], patchService), true);
+  // Upgrading owned Tear (3070) into Manamune (3004) is allowed
+  assert.equal(hasMutualExclusivityConflict(3004, [3070], patchService), false);
+
+  // 3. Gangplank TOP with Trinity (3078) + Executioner's (3123) vs high-healing enemies:
+  //    - drops Essence Reaver (3508) due to Spellblade conflict
+  //    - swaps Lord Dominik (3036) in-place to Mortal Reminder (3033) instead of asking for both!
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+  const testPatch = new PatchSyncService();
+  const origIsValid = testPatch.isValidItemId.bind(testPatch);
+  const origGetItem = testPatch.getItemById.bind(testPatch);
+  const extraItems: Record<number, { name: string; gold: number; isAntiHeal?: boolean; isArmorPen?: boolean; from?: string[] }> = {
+    3078: { name: 'Fuerza de la Trinidad', gold: 3333, from: ['3057'] },
+    3508: { name: 'Saqueador de Esencias', gold: 2900, from: ['3057'] },
+    3033: { name: 'Recordatorio Mortal', gold: 3300, isAntiHeal: true, isArmorPen: true, from: ['3123', '3035'] },
+    6699: { name: 'Espada Cicloespada Voltaica', gold: 3000 },
+  };
+  testPatch.isValidItemId = (id) => Boolean(extraItems[id]) || origIsValid(id);
+  testPatch.getItemById = (id) =>
+    extraItems[id]
+      ? {
+          id,
+          name: extraItems[id].name,
+          plaintext: extraItems[id].name,
+          description: extraItems[id].name,
+          goldTotal: extraItems[id].gold,
+          goldBase: extraItems[id].gold,
+          purchasable: true,
+          tags: ['Damage', 'CriticalStrike'],
+          stats: { FlatPhysicalDamageMod: 45 },
+          from: extraItems[id].from ?? [],
+          into: [],
+          isBoots: false,
+          isAntiHeal: Boolean(extraItems[id].isAntiHeal),
+          isArmor: false,
+          isMagicResist: false,
+          isArmorPen: Boolean(extraItems[id].isArmorPen),
+          isMagicPen: false,
+          isSupportItem: false,
+          iconUrl: '',
+        }
+      : origGetItem(id);
+
+  const gpOpgg = {
+    championName: 'Gangplank',
+    role: 'TOP' as Role,
+    source: 'opgg' as const,
+    fetchedAt: new Date().toISOString(),
+    starterIds: [1055, 2003],
+    bootsId: 3047,
+    coreItemIds: [3508, 6676, 3031],
+    fourthItemIds: [3031, 3036, 6673],
+    fifthItemIds: [6699, 3026],
+    runePage: null,
+    skillOrder: ['Q', 'E', 'W'] as Array<'Q' | 'W' | 'E' | 'R'>,
+    summonerSpellIds: [4, 14] as [number, number],
+    weakCounters: [],
+  };
+
+  const gpLive: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 960 },
+    allPlayers: base.allPlayers.map((p) => {
+      if (p.championName === 'Urgot') {
+        return {
+          ...p,
+          championName: 'Gangplank',
+          items: [
+            { canUse: false, consumable: false, count: 1, displayName: 'Fuerza de la Trinidad', itemID: 3078, price: 3333, rawDescription: '', rawDisplayName: '', slot: 0 },
+            { canUse: false, consumable: false, count: 1, displayName: 'El Llamado del Verdugo', itemID: 3123, price: 800, rawDescription: '', rawDisplayName: '', slot: 1 },
+          ],
+        };
+      }
+      if (p.championName === 'Vladimir') {
+        return { ...p, scores: { ...p.scores, kills: 6, deaths: 1 } };
+      }
+      return p;
+    }),
+  };
+
+  const threat = computeThreatAnalysis(gpLive, testPatch);
+  assert.equal(threat.needsAntiHeal, true);
+  const route = computeBuildRoute(gpLive, testPatch, 'TOP', threat, gpOpgg);
+  const routeIds = route.map((s) => s.itemId);
+  assert.ok(routeIds.includes(3078), 'Owned Trinity Force (3078) must be preserved');
+  assert.equal(routeIds.includes(3508), false, 'Essence Reaver (3508) must be dropped when Trinity (3078) is owned');
+  assert.ok(routeIds.includes(3033), 'Mortal Reminder (3033) must be in route for Crit Gangplank with Executioner/AntiHeal');
+  assert.equal(routeIds.includes(3036), false, 'Lord Dominik (3036) must NOT coexist with Mortal Reminder (3033)');
+});
+
+test('Live enemy build mutation detects Full-AP Malphite & Hybrid Volibear and generates reactive alternatives', () => {
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+  const testPatch = new PatchSyncService();
+  const origIsValid = testPatch.isValidItemId.bind(testPatch);
+  const origGetItem = testPatch.getItemById.bind(testPatch);
+  const origGetTags = testPatch.getChampionTags.bind(testPatch);
+  testPatch.isValidItemId = (id) => id === 3089 || origIsValid(id);
+  testPatch.getItemById = (id) =>
+    id === 3089
+      ? {
+          id: 3089,
+          name: 'Sombrero Mortífero de Rabadon',
+          plaintext: 'Sombrero Mortífero de Rabadon',
+          description: 'Sombrero Mortífero de Rabadon',
+          goldTotal: 3600,
+          goldBase: 1100,
+          purchasable: true,
+          tags: ['SpellDamage'],
+          stats: { FlatMagicDamageMod: 130 },
+          from: [],
+          into: [],
+          isBoots: false,
+          isAntiHeal: false,
+          isArmor: false,
+          isMagicResist: false,
+          isArmorPen: false,
+          isMagicPen: false,
+          isSupportItem: false,
+          iconUrl: '',
+        }
+      : origGetItem(id);
+  testPatch.getChampionTags = (name) =>
+    name.toLowerCase() === 'volibear'
+      ? {
+          championKey: 'volibear',
+          name: 'Volibear',
+          damageProfile: 'TANK',
+          hasHardCC: true,
+          hasMobility: false,
+          highHealing: true,
+          isTank: true,
+          scaling: 'MID',
+          roles: ['TOP', 'JUNGLE'],
+        }
+      : origGetTags(name);
+
+  const mutatedGame: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 1020 },
+    allPlayers: base.allPlayers.map((p) => {
+      if (p.championName === 'Darius') {
+        // Malphite (normally TANK) builds Full AP (Rabadon 3089, 0 armor items)
+        return {
+          ...p,
+          championName: 'Malphite',
+          items: [
+            { canUse: false, consumable: false, count: 1, displayName: 'Sombrero Mortífero de Rabadon', itemID: 3089, price: 3600, rawDescription: '', rawDisplayName: '', slot: 0 },
+          ],
+        };
+      }
+      if (p.championName === 'Lee Sin') {
+        // Volibear (normally TANK) builds Hybrid (AP 3089 + AD 3071)
+        return {
+          ...p,
+          championName: 'Volibear',
+          items: [
+            { canUse: false, consumable: false, count: 1, displayName: 'Sombrero Mortífero de Rabadon', itemID: 3089, price: 3600, rawDescription: '', rawDisplayName: '', slot: 0 },
+            { canUse: false, consumable: false, count: 1, displayName: 'Cuchilla Oscura', itemID: 3071, price: 3000, rawDescription: '', rawDisplayName: '', slot: 1 },
+          ],
+        };
+      }
+      return p;
+    }),
+  };
+
+  const snap = buildGameMathSnapshot(mutatedGame, testPatch);
+  const malph = snap.threatAnalysis.enemies.find((e) => e.championName === 'Malphite');
+  const voli = snap.threatAnalysis.enemies.find((e) => e.championName === 'Volibear');
+  assert.ok(malph);
+  assert.equal(malph.damageProfile, 'AP');
+  assert.equal(malph.isTank, false);
+  assert.equal(malph.isOffMetaBuild, true);
+
+  assert.ok(voli);
+  assert.equal(voli.damageProfile, 'HYBRID');
+  assert.equal(voli.isOffMetaBuild, true);
+
+  assert.ok((snap.threatAnalysis.offMetaAlerts ?? []).some((a) => /Malphite va AP/i.test(a)));
+  assert.ok((snap.threatAnalysis.offMetaAlerts ?? []).some((a) => /Volibear va Híbrido/i.test(a)));
+  assert.ok((snap.buildAlternatives ?? []).length >= 1, 'Expected dynamic build alternatives');
+  assert.ok(
+    (snap.buildAlternatives ?? []).some((a) => /MALPHITE|VOLIBEAR/i.test(a.badge)),
+    `Expected reactive counter alternative vs mutated Malphite/Volibear, got: ${(snap.buildAlternatives ?? []).map((a) => a.badge).join(', ')}`,
+  );
 });

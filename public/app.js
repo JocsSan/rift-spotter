@@ -1011,6 +1011,35 @@ function renderBuyNowAndBuild(snapshot) {
   renderEmlColumn('colEarly', eml.early);
   renderEmlColumn('colMid', eml.mid);
   renderEmlColumn('colLate', eml.late);
+
+  const altSec = el('buildAltSection');
+  const altList = el('buildAltList');
+  const alts = snapshot.buildAlternatives || [];
+  if (altSec && altList) {
+    if (alts.length === 0) {
+      altSec.classList.add('hidden');
+      altList.innerHTML = '';
+    } else {
+      altSec.classList.remove('hidden');
+      altList.innerHTML = alts
+        .map((alt) => {
+          const replaceTxt = alt.replacesItemName ? ` (en vez de ${alt.replacesItemName})` : '';
+          return `
+            <div class="build-alt-card">
+              <img src="${alt.iconUrl}" alt="${alt.name}" class="build-alt-img" />
+              <div style="min-width:0;flex:1;">
+                <div class="build-alt-top">
+                  <span class="build-alt-name">${alt.name} · ${alt.goldTotal}g</span>
+                  <span class="build-alt-badge">${alt.badge}</span>
+                </div>
+                <div class="build-alt-why">${alt.whenToBuy}${replaceTxt}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
 }
 
 function renderAdvice(advice, shouldSpeak = false) {
@@ -1451,8 +1480,12 @@ function renderState(state) {
 
     const tBadges = [];
     if (t.needsAntiHeal) tBadges.push('<span class="badge badge-danger">🩸 Cortacuras</span>');
+    if (t.needsAntiShield) tBadges.push('<span class="badge badge-gold">🛡️ Anti-Escudos</span>');
     if (t.needsArmorPen) tBadges.push('<span class="badge badge-gold">🗡️ Pen. Armadura</span>');
     if (t.needsMagicPen) tBadges.push('<span class="badge badge-cyan">🔮 Pen. Mágica</span>');
+    for (const om of t.offMetaAlerts || []) {
+      tBadges.push(`<span class="badge badge-cyan">${om}</span>`);
+    }
     el('threatBadges').innerHTML = tBadges.join('');
 
     if (ts) {

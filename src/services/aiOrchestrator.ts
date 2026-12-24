@@ -328,6 +328,14 @@ ${draftRec.suggestedChampions.map((c) => `- [${c.category}] ${c.name}: ${c.metaW
         canAffordNow: c.canAffordNow,
         tag: c.reasonTag,
       })),
+      buildAlternatives: (snapshot.buildAlternatives ?? []).map((a) => ({
+        itemId: a.itemId,
+        name: a.name,
+        badge: a.badge,
+        whenToBuy: a.whenToBuy,
+        replaces: a.replacesItemName ?? null,
+      })),
+      offMetaEnemyBuilds: snapshot.threatAnalysis.offMetaAlerts ?? [],
       recentObjectives: snapshot.recentObjectives,
     };
 
