@@ -3,285 +3,446 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <meta name="theme-color" content="#070B14" />
+    <meta name="theme-color" content="#0f1113" />
     <link rel="manifest" href="/manifest.json" />
-    <link rel="stylesheet" href="/styles.css?v=32" />
-    <title>LoL Copiloto IA · Modo Reojo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css?v=38" />
+    <!-- Option A (Magic Patterns): same Tailwind v4 engine + tokens, served locally -->
+    <style type="text/tailwindcss">
+      @theme {
+        --font-sans: 'Barlow', system-ui, sans-serif;
+        --font-num: 'Barlow Condensed', 'Barlow', sans-serif;
+        --color-fondo: #0f1113;
+        --color-panel: #1a1d20;
+        --color-linea: #2d3236;
+        --color-texto: #f3f5f4;
+        --color-suave: #a9b1b4;
+        --color-acento: #6fe3c1;
+        --color-oro: #f2bd52;
+        --color-peligro: #ff7768;
+      }
+    </style>
+    <script src="/vendor/tailwind-browser.js"></script>
+    <script src="/vendor/lucide.min.js"></script>
+    <title>Rift Spotter · Cockpit Táctico</title>
   </head>
-  <body>
-    <main class="app-shell">
-      <!-- Top Bar with Free Latino Neural Voice Controls -->
-      <header class="card topbar">
-        <div class="brand">
-          <span class="brand-title">⚔️ LoL Copiloto · Modo Reojo</span>
-          <span id="connStatus" class="brand-sub">Conectando con tu PC...</span>
-        </div>
-        <div class="voice-controls">
-          <select id="voiceSelect" class="voice-select" title="Voz neural latina"></select>
-          <button id="voiceToggleBtn" class="btn btn-voice-off" type="button">🔇 Voz: OFF</button>
+  <body class="bg-fondo font-sans text-texto">
+    <!-- ============ POST-PARTIDA (Magic Patterns · Post-Partida) ============ -->
+    <section id="idleView" class="flex h-dvh flex-col bg-fondo text-texto">
+      <header class="shrink-0 border-b border-linea">
+        <div class="mx-auto max-w-5xl px-4 pt-2">
+          <nav aria-label="Momento de la partida" class="flex gap-5">
+            <button type="button" data-phase-tab="champ_select" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-transparent text-suave hover:text-texto">Selección</button>
+            <button type="button" data-phase-tab="in_game" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-transparent text-suave hover:text-texto">En partida</button>
+            <button type="button" data-phase-tab="post_game" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-acento text-texto" aria-current="page">Post-partida</button>
+          </nav>
+          <div class="flex items-center gap-3 py-3">
+            <img id="postChampImg" alt="" class="size-14 rounded-md" />
+            <div>
+              <h1 id="postResult" class="font-num text-[38px] leading-none font-bold text-acento">Resumen</h1>
+              <p id="postSub" class="mt-1 text-sm text-suave">Historial de tu cuenta</p>
+            </div>
+          </div>
         </div>
       </header>
 
-      <!-- Home / Tier List Dashboard (Shown when NOT in Champ Select or In-Game) -->
-      <section id="idleView" style="display: flex; flex-direction: column; gap: 9px;">
-        <div class="card">
-          <div class="section-header" style="margin-bottom: 6px;">
-            <span class="advice-headline" style="margin-bottom: 0; font-size: 15px;">🏠 Inicio · Tu Pool y Meta</span>
-            <button id="syncHomeBtn" class="btn btn-sm" type="button">↻ Sync</button>
-          </div>
-          <div class="badges" id="idleBadges"></div>
-        </div>
-
-        <div class="card postgame-macro-card hidden" id="macroCoachCard"></div>
-
-        <div class="home-role-tabs" id="homeRoleTabs">
-          <button type="button" class="home-role-btn active" data-home-role="ALL">Todos</button>
-          <button type="button" class="home-role-btn" data-home-role="TOP">⚔️ Top</button>
-          <button type="button" class="home-role-btn" data-home-role="JUNGLE">🌲 JG</button>
-          <button type="button" class="home-role-btn" data-home-role="MIDDLE">✨ Mid</button>
-          <button type="button" class="home-role-btn" data-home-role="BOTTOM">🏹 ADC</button>
-          <button type="button" class="home-role-btn" data-home-role="UTILITY">🛡️ Sup</button>
-        </div>
-
-        <div class="card" id="homeMyPoolCard">
-          <div class="section-header" style="margin-bottom: 7px;">
-            <span class="section-title">⭐ TUS MEJORES CAMPEONES</span>
-            <span id="homePoolMeta" class="muted" style="font-size: 10px; font-weight: 700;"></span>
-          </div>
-          <div id="homeMyPoolList" class="home-card-list"></div>
-        </div>
-
-        <div class="card pool-gap-card hidden" id="poolGapCard"></div>
-
-        <div class="card" id="homeMetaCard">
-          <div class="section-header" style="margin-bottom: 7px;">
-            <span class="section-title">🔥 TIER LIST DEL META</span>
-            <span id="homeMetaSubtitle" class="muted" style="font-size: 10px; font-weight: 700;"></span>
-          </div>
-          <div id="homeMetaList" class="tier-list"></div>
-        </div>
-      </section>
-
-      <!-- Champ Select View -->
-      <section id="champSelectView" class="hidden" style="display: flex; flex-direction: column; gap: 10px;">
-        <div class="card">
-          <div class="advice-meta">
-            <span id="csPhaseLabel">SELECCIÓN EN VIVO</span>
-            <span id="csRoleLabel" style="color: var(--cyan); font-weight: 800;">ROL: -</span>
-          </div>
-          <div class="role-override-bar" data-role-bar>
-            <span class="role-bar-lbl">🎯 Tu línea:</span>
-            <div class="role-pill-row">
-              <button type="button" class="role-pill active" data-role-override="AUTO">Auto</button>
-              <button type="button" class="role-pill" data-role-override="TOP">TOP</button>
-              <button type="button" class="role-pill" data-role-override="JUNGLE">JG</button>
-              <button type="button" class="role-pill" data-role-override="MIDDLE">MID</button>
-              <button type="button" class="role-pill" data-role-override="BOTTOM">ADC</button>
-              <button type="button" class="role-pill" data-role-override="UTILITY">SUP</button>
+      <main class="min-h-0 flex-1 overflow-y-auto">
+        <div class="mx-auto flex min-h-full max-w-5xl flex-col justify-between gap-4 px-4 py-4 md:grid md:grid-cols-2 md:content-start md:gap-x-12">
+          <section class="space-y-4">
+            <div>
+              <h2 id="postGoodLabel" class="text-[13px] font-semibold text-acento">Lo que hiciste bien</h2>
+              <p id="postGoodTitle" class="mt-0.5 text-xl leading-tight font-bold">—</p>
+              <p id="postGoodText" class="mt-1 text-[15px] leading-snug text-suave"></p>
             </div>
-          </div>
-          <div class="cs-hero-row">
-            <img id="csChampImg" alt="Campeón" class="hero-avatar hidden" />
-            <div class="advice-headline" id="csChampLabel" style="margin-bottom: 0;">Esperando selección...</div>
-          </div>
-          <div id="csSkillSummary" class="skill-callout hidden" style="margin-bottom: 8px; font-size: 12px;"></div>
-
-          <div id="autoSetupBanner" class="auto-banner" style="margin-bottom: 10px; flex-wrap: wrap;">
-            <div id="autoSetupText" style="flex: 1; min-width: 180px;">
-              ⚡ <strong>Cero clics:</strong> elige campeón en LoL y se cargan solas Runas, Ruta de Tienda y Hechizos.
+            <div>
+              <h2 class="text-[13px] font-semibold text-oro">Lo que más te costó</h2>
+              <p id="postMendTitle" class="mt-0.5 text-xl leading-tight font-bold">—</p>
+              <p id="postMendText" class="mt-1 text-[15px] leading-snug text-suave"></p>
             </div>
-            <div style="display: flex; gap: 5px; flex-shrink: 0;">
-              <button id="toggleAutoSetupBtn" class="btn btn-sm" type="button">Runas: ON</button>
-              <button id="toggleAutoSpellsBtn" class="btn btn-sm" type="button">Hechizos: ON</button>
-              <button id="manualSyncSetupBtn" class="btn btn-sm" type="button" title="Forzar recarga">↻</button>
+          </section>
+
+          <section>
+            <h2 class="text-[17px] font-bold">Tus números</h2>
+            <dl id="postNumbers" class="mt-1 divide-y divide-linea"></dl>
+          </section>
+
+          <section class="flex items-center gap-3 rounded-lg bg-panel p-4 md:col-span-2">
+            <i data-lucide="target" width="26" height="26" class="shrink-0 text-oro" aria-hidden="true"></i>
+            <p class="text-[17px] leading-snug font-bold">
+              <span class="block text-[13px] font-medium text-suave">Tu meta para la próxima</span>
+              <span id="postGoal">—</span>
+            </p>
+          </section>
+
+          <!-- Tools & pool (kept from the previous app, below the Magic Patterns layout) -->
+          <div class="md:col-span-2 space-y-3 border-t border-linea pt-4">
+            <p id="connStatus" class="text-xs text-suave">Conectando con tu PC...</p>
+
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[15px] font-bold">Voz del copiloto</span>
+              <select id="voiceSelect" class="max-w-[220px] rounded-md border border-linea bg-panel px-2 py-1 text-xs text-texto" title="Voz neural latina"></select>
             </div>
-          </div>
 
-          <div class="badges" id="csAlerts"></div>
-        </div>
+            <div class="rounded-lg bg-panel p-3 space-y-2" id="homeDrawer">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[15px] font-bold">Tu pool y meta</span>
+                <button id="syncHomeBtn" class="h-8 rounded-md border border-linea px-3 text-xs font-semibold text-texto" type="button">↻ Sync</button>
+              </div>
+              <div id="idleBadges" class="badges"></div>
 
-        <div id="csBansCard" class="card cs-bans-card hidden">
-          <div class="section-header">
-            <span class="section-title">🚫 Bans Recomendados</span>
-          </div>
-          <div id="csBansList" class="cs-bans-list"></div>
-        </div>
+              <div id="homeRoleTabs" class="home-role-tabs">
+                <button type="button" class="home-role-btn active" data-home-role="ALL">Todos</button>
+                <button type="button" class="home-role-btn" data-home-role="TOP">Top</button>
+                <button type="button" class="home-role-btn" data-home-role="JUNGLE">Jungla</button>
+                <button type="button" class="home-role-btn" data-home-role="MIDDLE">Medio</button>
+                <button type="button" class="home-role-btn" data-home-role="BOTTOM">Tirador</button>
+                <button type="button" class="home-role-btn" data-home-role="UTILITY">Soporte</button>
+              </div>
 
-        <div class="card">
-          <div class="section-header">
-            <span class="section-title" id="csSuggestionsTitle">🎯 Picks Recomendados (Tu Cuenta + % Meta)</span>
-          </div>
-          <div id="csSuggestions" class="option-list"></div>
-        </div>
-      </section>
+              <div id="homeMyPoolCard">
+                <div class="flex items-center justify-between gap-2 pt-2">
+                  <span class="text-[13px] font-bold">Tus mejores campeones</span>
+                  <span id="homePoolMeta" class="text-[11px] text-suave"></span>
+                </div>
+                <div id="homeMyPoolList" class="home-card-list"></div>
+              </div>
 
-      <!-- In-Game View: Approved Modo Reojo v2.1 -->
-      <section id="inGameView" class="hidden" style="display: flex; flex-direction: column; gap: 9px;">
-        <!-- 0. Compact Hero Header -->
-        <div class="card hero-header">
-          <div class="hero-left">
-            <img id="heroImg" alt="Champ" class="hero-avatar" />
-            <div class="hero-text">
-              <div id="heroTitle" class="hero-title">-</div>
-              <div id="heroSub" class="hero-sub">Min 0:00 · CS 0.0/m</div>
-            </div>
-          </div>
-          <div class="gold-pill" id="statGold">💰 0g</div>
-        </div>
+              <div class="pool-gap-card hidden" id="poolGapCard"></div>
 
-        <div class="role-override-bar in-game" data-role-bar>
-          <span class="role-bar-lbl">🎯 Tu línea:</span>
-          <div class="role-pill-row">
-            <button type="button" class="role-pill active" data-role-override="AUTO">Auto</button>
-            <button type="button" class="role-pill" data-role-override="TOP">TOP</button>
-            <button type="button" class="role-pill" data-role-override="JUNGLE">JG</button>
-            <button type="button" class="role-pill" data-role-override="MIDDLE">MID</button>
-            <button type="button" class="role-pill" data-role-override="BOTTOM">ADC</button>
-            <button type="button" class="role-pill" data-role-override="UTILITY">SUP</button>
-          </div>
-        </div>
-
-        <!-- 1. Visual "PLAN AHORA MISMO" Card + Voice Cue -->
-        <div class="card tempo-card">
-          <div class="tempo-top">
-            <span class="tempo-tag">⚡ PLAN AHORA MISMO</span>
-            <button id="speakCueBtn" class="btn btn-sm btn-listen" type="button" title="Escuchar indicación con voz latina">
-              🔈 Escuchar voz
-            </button>
-          </div>
-          <div id="playstyleStanceBar" class="stance-bar hidden"></div>
-          <div id="visualFlowSteps" class="flow-grid"></div>
-          <div id="visualRouteBox" class="route-box"></div>
-          <div id="visualGoalAndVoice" class="goal-voice-stack"></div>
-        </div>
-
-        <!-- 1.4. Objective & Structure Timers Strip -->
-        <div id="objectiveTimersStrip" class="card obj-timers-strip hidden"></div>
-
-        <!-- 1.5. Glanceable Gank Risk Indicator (ADC / TOP / MID / SUP) -->
-        <div id="gankRiskCard" class="card gank-risk-card hidden"></div>
-
-        <!-- 1.6. Matchup Plan by Level (1v1 / 2v2) -->
-        <div id="matchupPlanCard" class="card matchup-plan-card hidden"></div>
-
-        <!-- 2. Red Danger / Counter Strip with Real Enemy Portraits -->
-        <div id="dangerStrip" class="card danger-strip hidden"></div>
-
-        <!-- 3. Classic 4x18 Skill Matrix with Official Icons & Mistake Auto-Correction -->
-        <div class="card">
-          <div class="skill-head">
-            <div class="skill-head-left">
-              <img id="nextSpellImg" alt="Skill" class="next-spell-icon hidden" />
-              <div class="skill-head-text">
-                <div id="skillNowBanner" class="skill-now-title">-</div>
-                <div id="skillMaxSummary" class="skill-max-sub">Max: R &gt; Q &gt; W &gt; E</div>
+              <div id="homeMetaCard">
+                <div class="flex items-center justify-between gap-2 pt-2">
+                  <span class="text-[13px] font-bold">Tier list del meta</span>
+                  <span id="homeMetaSubtitle" class="text-[11px] text-suave"></span>
+                </div>
+                <div id="homeMetaList" class="tier-list"></div>
               </div>
             </div>
-            <span id="mistakeBadge" class="mistake-badge hidden">🔄 Ruta auto-corregida</span>
-          </div>
-          <div class="matrix-scroll">
-            <div id="classicSkillMatrix" class="classic-matrix"></div>
-          </div>
-        </div>
 
-        <!-- 4. Buy Now (2-col) + Final Build Roadmap (EARLY ▸ MID ▸ LATE) -->
-        <div class="card buy-build-card">
-          <div class="section-header" style="margin-bottom: 6px;">
-            <span class="section-title">🛒 COMPRAR EN ESTE BACK</span>
-            <span id="liveGoldHint" class="gold-hint"></span>
-          </div>
-          <div id="buyNowGrid" class="buy-now-grid"></div>
-
-          <div class="eml-divider">
-            <div class="section-header" style="margin-bottom: 6px;">
-              <span class="section-title">🏁 RUTA DE BUILD FINAL (EARLY ▸ MID ▸ LATE)</span>
-              <span id="buildNote" class="muted" style="font-size: 10px; font-weight: 700;">6 Ítems</span>
-            </div>
-            <div class="eml-grid">
-              <div class="eml-col">
-                <div class="eml-col-title">EARLY</div>
-                <div id="colEarly" class="eml-col-list"></div>
+            <details class="rounded-lg bg-panel p-3">
+              <summary class="cursor-pointer text-[13px] font-semibold text-suave">📖 Glosario rápido de siglas (WR, CS/m, AD, AP, CC...)</summary>
+              <div class="glossary-grid">
+                <div class="glossary-item"><strong>WR (Win Rate)</strong><span>Porcentaje de partidas ganadas con ese campeón o en tu cuenta.</span></div>
+                <div class="glossary-item"><strong>Prob. Win</strong><span>Probabilidad estimada de victoria sumando meta, composición y tu dominio.</span></div>
+                <div class="glossary-item"><strong>CS / CS/m</strong><span>Súbditos y monstruos de jungla asesinados (y promedio por minuto).</span></div>
+                <div class="glossary-item"><strong>Vis/m</strong><span>Puntuación de visión por minuto (wards colocados y destruidos).</span></div>
+                <div class="glossary-item"><strong>KDA</strong><span>Asesinatos / Muertes / Asistencias en la partida.</span></div>
+                <div class="glossary-item"><strong>AD / AP</strong><span>AD = Daño Físico (Ataque) · AP = Daño Mágico (Poder de Habilidad).</span></div>
+                <div class="glossary-item"><strong>CC Duro</strong><span>Control de masas: aturdimientos, raíces o levantamientos que inmovilizan.</span></div>
+                <div class="glossary-item"><strong>Frontline</strong><span>Tanque o peleador que aguanta el daño al frente del equipo.</span></div>
+                <div class="glossary-item"><strong>T1 / T2</strong><span>Torre exterior (T1) y torre interior (T2) de cada línea.</span></div>
+                <div class="glossary-item"><strong>M4 / M7 (pts)</strong><span>Nivel de Maestría y puntos acumulados con ese campeón en tu cuenta.</span></div>
               </div>
-              <div class="eml-col">
-                <div class="eml-col-title">MID</div>
-                <div id="colMid" class="eml-col-list"></div>
+            </details>
+
+            <details class="rounded-lg bg-panel p-3">
+              <summary class="cursor-pointer text-[13px] font-semibold text-suave">🧪 Herramientas de prueba / Modo demo</summary>
+              <div class="demo-bar">
+                <button class="btn" type="button" data-demo="jungle_midgame">🌲 Simular Jungla</button>
+                <button class="btn" type="button" data-demo="support_midgame">🛡️ Simular Support</button>
+                <button class="btn" type="button" data-demo="top_earlygame">⚔️ Simular Top (Urgot)</button>
+                <button class="btn" type="button" data-demo="champ_select_demo">📋 Simular Draft</button>
+                <button class="btn" type="button" data-demo="off" style="grid-column: span 2;">⏹️ Volver a Modo Real</button>
               </div>
-              <div class="eml-col">
-                <div class="eml-col-title">LATE</div>
-                <div id="colLate" class="eml-col-list"></div>
-              </div>
-            </div>
+            </details>
           </div>
         </div>
-      </section>
+      </main>
 
-      <!-- 5. Lane + Tower State Strip (Always Visible In-Game) -->
-      <section id="laneRadarCard" class="card hidden">
-        <div class="threat-bar-wrap" style="margin-bottom: 8px;">
-          <div class="threat-header">
-            <span id="threatAdLabel" style="color: #fb923c;" title="AD (Daño Físico): porcentaje de daño físico del equipo rival">AD 50%</span>
-            <span id="threatGoldDiff" style="color: var(--muted);" title="Diferencia aproximada de oro en ítems entre tu equipo y el rival">Equipo: 0g</span>
-            <span id="threatApLabel" style="color: #60a5fa;" title="AP (Daño Mágico): porcentaje de daño mágico del equipo rival">AP 50%</span>
-          </div>
-          <div class="threat-bar">
-            <div id="threatAdBar" class="threat-ad" style="width: 50%;"></div>
-            <div id="threatApBar" class="threat-ap" style="width: 50%;"></div>
-          </div>
-          <div id="threatBadges" class="badges"></div>
-        </div>
-
-        <div class="section-header" style="margin-bottom: 6px;">
-          <span class="section-title">🏰 ESTADO DE LÍNEAS Y TORRES</span>
-          <span id="towerScoreHint" class="muted" style="font-size: 10px; font-weight: 700;"></span>
-        </div>
-        <div id="laneList" class="lane-list"></div>
-      </section>
-
-      <!-- 6. Compact AI Second-Opinion Card -->
-      <section id="adviceCard" class="card advice-card hidden">
-        <div class="advice-meta">
-          <span id="adviceProviderBadge">🧠 Copiloto IA</span>
-          <button id="refreshAdviceBtn" class="btn btn-sm" type="button" title="Actualizar opinión ahora">🔄 Actualizar</button>
-        </div>
-        <div id="adviceHeadline" class="advice-headline"></div>
-        <div id="adviceSpoken" class="advice-spoken"></div>
-        <div id="adviceOptions" class="option-list"></div>
-      </section>
-
-      <!-- Collapsible Glossary of Acronyms -->
-      <section class="card">
-        <details class="demo-drawer glossary-drawer">
-          <summary>📖 Glosario rápido de siglas (WR, CS/m, AD, AP, CC...)</summary>
-          <div class="glossary-grid">
-            <div class="glossary-item"><strong>WR (Win Rate)</strong><span>Porcentaje de partidas ganadas con ese campeón o en tu cuenta.</span></div>
-            <div class="glossary-item"><strong>Prob. Win</strong><span>Probabilidad estimada de victoria sumando meta, composición y tu dominio.</span></div>
-            <div class="glossary-item"><strong>CS / CS/m</strong><span>Súbditos y monstruos de jungla asesinados (y promedio por minuto).</span></div>
-            <div class="glossary-item"><strong>Vis/m</strong><span>Puntuación de visión por minuto (wards colocados y destruidos).</span></div>
-            <div class="glossary-item"><strong>KDA</strong><span>Asesinatos / Muertes / Asistencias en la partida.</span></div>
-            <div class="glossary-item"><strong>AD / AP</strong><span>AD = Daño Físico (Ataque) · AP = Daño Mágico (Poder de Habilidad).</span></div>
-            <div class="glossary-item"><strong>CC Duro</strong><span>Control de masas: aturdimientos, raíces o levantamientos que inmovilizan.</span></div>
-            <div class="glossary-item"><strong>Frontline</strong><span>Tanque o peleador que aguanta el daño al frente del equipo.</span></div>
-            <div class="glossary-item"><strong>T1 / T2</strong><span>Torre exterior (T1) y torre interior (T2) de cada línea.</span></div>
-            <div class="glossary-item"><strong>M4 / M7 (pts)</strong><span>Nivel de Maestría y puntos acumulados con ese campeón en tu cuenta.</span></div>
-          </div>
-        </details>
-      </section>
-
-      <!-- Collapsible Demo Drawer -->
-      <footer class="card">
-        <details class="demo-drawer">
-          <summary>🧪 Herramientas de Prueba / Modo Demo (toca para abrir)</summary>
-          <div class="demo-bar">
-            <button class="btn" type="button" data-demo="jungle_midgame">🌲 Simular Jungla</button>
-            <button class="btn" type="button" data-demo="support_midgame">🛡️ Simular Support</button>
-            <button class="btn" type="button" data-demo="top_earlygame">⚔️ Simular Top (Urgot)</button>
-            <button class="btn" type="button" data-demo="champ_select_demo">📋 Simular Draft</button>
-            <button class="btn" type="button" data-demo="off" style="grid-column: span 2;">⏹️ Volver a Modo Real</button>
-          </div>
-        </details>
+      <footer class="shrink-0 border-t border-linea bg-panel p-3">
+        <button id="prepMatchBtn" type="button" class="mx-auto flex h-12 w-full max-w-md items-center justify-center rounded-lg bg-acento text-base font-bold text-fondo transition-transform duration-150 ease-out active:scale-[0.98]">
+          Preparar otra partida
+        </button>
       </footer>
-    </main>
+    </section>
 
-    <script src="/app.js?v=32"></script>
+    <!-- ============ SELECCIÓN (Magic Patterns · Selección) ============ -->
+    <section id="champSelectView" class="hidden flex h-dvh flex-col bg-fondo text-texto">
+      <header class="shrink-0 border-b border-linea">
+        <div class="mx-auto max-w-5xl px-4 pt-2">
+          <nav aria-label="Momento de la partida" class="flex gap-5">
+            <button type="button" data-phase-tab="champ_select" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-acento text-texto" aria-current="page">Selección</button>
+            <button type="button" data-phase-tab="in_game" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-transparent text-suave hover:text-texto">En partida</button>
+            <button type="button" data-phase-tab="post_game" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-transparent text-suave hover:text-texto">Post-partida</button>
+          </nav>
+          <div class="flex items-end justify-between gap-4 py-3">
+            <h1 id="csHeadline" class="font-num text-[30px] leading-none font-bold">Esperando selección…</h1>
+            <p class="text-right font-num text-3xl leading-none font-bold text-oro tabular-nums">
+              <span id="csPhaseLabel">EN VIVO</span><span class="block font-sans text-xs font-medium text-suave">selección</span>
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <main class="min-h-0 flex-1 overflow-y-auto">
+        <div class="mx-auto flex min-h-full max-w-5xl flex-col justify-between gap-3 px-4 py-3 md:grid md:grid-cols-2 md:content-start md:gap-x-12">
+          <section aria-label="Equipos" class="space-y-3">
+            <div>
+              <h2 class="text-[13px] font-semibold text-acento">Tu equipo</h2>
+              <ul id="csAllyList" class="mt-1.5 grid grid-cols-5 gap-2"></ul>
+            </div>
+            <div>
+              <h2 class="text-[13px] font-semibold text-peligro">Rivales</h2>
+              <ul id="csEnemyList" class="mt-1.5 grid grid-cols-5 gap-2"></ul>
+            </div>
+            <div class="mb-2 grid grid-cols-6 gap-1 md:max-w-md" data-role-bar role="radiogroup" aria-label="Tu línea">
+              <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="AUTO">Auto</button>
+              <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="TOP">Top</button>
+              <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="JUNGLE">Jungla</button>
+              <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="MIDDLE">Medio</button>
+              <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="BOTTOM">Tirador</button>
+              <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="UTILITY">Soporte</button>
+            </div>
+          </section>
+
+          <section class="border-t border-linea pt-3 md:border-0 md:pt-0">
+            <h2 id="csSuggestionsTitle" class="text-[17px] font-bold">Tus mejores opciones</h2>
+            <div id="csSuggestions" role="radiogroup" aria-label="Campeón" class="mt-2 space-y-1.5"></div>
+          </section>
+
+          <section class="space-y-2 border-t border-linea pt-3 md:col-span-2">
+            <div id="csAlerts" class="space-y-2"></div>
+          </section>
+
+          <div class="md:col-span-2 space-y-3 border-t border-linea pt-3">
+            <details class="rounded-lg bg-panel p-3">
+              <summary class="cursor-pointer text-[13px] font-semibold text-suave">⚙️ Runas, hechizos y bans</summary>
+              <div class="mt-3 space-y-3">
+                <span id="csRoleLabel" class="hidden"></span>
+                <img id="csChampImg" alt="" class="hidden size-12 rounded-md" />
+                <div id="csSkillSummary" class="hidden text-sm text-suave"></div>
+                <div id="autoSetupBanner" class="auto-banner">
+                  <div id="autoSetupText" class="text-sm text-suave"></div>
+                  <div class="mt-2 flex flex-wrap gap-2">
+                    <button id="toggleAutoSetupBtn" class="btn btn-sm" type="button">Runas: ON</button>
+                    <button id="toggleAutoSpellsBtn" class="btn btn-sm" type="button">Hechizos: ON</button>
+                    <button id="manualSyncSetupBtn" class="btn btn-sm" type="button" title="Forzar recarga">↻ Forzar</button>
+                  </div>
+                </div>
+                <div id="csBansCard" class="hidden">
+                  <div class="mb-2 text-[13px] font-bold">🚫 Bans recomendados</div>
+                  <div id="csBansList" class="cs-bans-list"></div>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </main>
+
+      <footer class="shrink-0 border-t border-linea bg-panel p-3">
+        <button id="selectApplyBtn" type="button" class="mx-auto flex h-12 w-full max-w-md items-center justify-center gap-2 rounded-lg bg-acento text-base font-bold text-fondo transition-transform duration-150 ease-out active:scale-[0.98]">
+          <i data-lucide="check" width="19" height="19" stroke-width="3" aria-hidden="true"></i> <span id="selectApplyLabel">Aplicar runas y build en LoL</span>
+        </button>
+      </footer>
+    </section>
+
+    <!-- ============ EN PARTIDA (Magic Patterns · En Partida) ============ -->
+    <section id="inGameView" class="hidden flex h-dvh flex-col bg-fondo text-texto">
+      <header class="shrink-0 border-b border-linea">
+        <div class="mx-auto max-w-5xl px-4 pt-2">
+          <nav aria-label="Momento de la partida" class="flex gap-5">
+            <button type="button" data-phase-tab="champ_select" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-transparent text-suave hover:text-texto">Selección</button>
+            <button type="button" data-phase-tab="in_game" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-acento text-texto" aria-current="page">En partida</button>
+            <button type="button" data-phase-tab="post_game" class="whitespace-nowrap h-9 border-b-2 text-sm font-semibold border-transparent text-suave hover:text-texto">Post-partida</button>
+          </nav>
+          <div class="flex items-center gap-3 py-2">
+            <img id="heroImg" alt="" class="size-11 rounded-md" />
+            <div class="min-w-0 flex-1">
+              <h1 id="heroTitle" class="text-lg leading-tight font-bold">-</h1>
+              <p id="heroSub" class="truncate text-[13px] text-suave">Jungla · Nivel 1</p>
+            </div>
+            <p class="text-right font-num text-2xl leading-none font-bold text-oro tabular-nums">
+              <span id="statGold">0</span><span class="block pt-0.5 font-sans text-xs font-medium text-suave">oro</span>
+            </p>
+            <p class="min-w-12 text-right font-num text-2xl leading-none font-bold tabular-nums">
+              <span id="statMinute">0:00</span><span class="block pt-0.5 font-sans text-xs font-medium text-suave">minuto</span>
+            </p>
+            <button id="voiceToggleBtn" type="button" aria-pressed="false" class="flex h-11 w-14 flex-col items-center justify-center rounded-md text-[11px] font-bold transition-colors duration-150 ease-out bg-panel text-suave"></button>
+          </div>
+          <div role="radiogroup" aria-label="Tu línea" class="-mx-1 mb-2 grid grid-cols-6 md:max-w-md" data-role-bar>
+            <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="AUTO">Auto</button>
+            <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="TOP">Top</button>
+            <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="JUNGLE">Jungla</button>
+            <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="MIDDLE">Medio</button>
+            <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="BOTTOM">Tirador</button>
+            <button type="button" role="radio" class="role-pill h-8 rounded-md text-[13px] font-semibold" data-role-override="UTILITY">Soporte</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="min-h-0 flex-1 overflow-y-auto">
+        <div class="mx-auto h-full max-w-5xl px-4">
+          <!-- TAB: AHORA -->
+          <div id="cockpitPanelAhora" data-cockpit-panel="ahora" class="h-full">
+            <div class="flex min-h-full flex-col md:grid md:grid-cols-2 md:content-start md:gap-x-12 md:pt-4">
+              <div class="flex flex-col justify-around max-md:flex-[5]">
+                <section aria-label="Cómo jugar ahora" class="py-2.5">
+                  <div id="cockpitStancePills" role="radiogroup" aria-label="Postura" class="grid grid-cols-3 gap-1 rounded-lg bg-panel p-1">
+                    <button type="button" role="radio" data-stance="AGGRESSIVE" class="h-9 rounded-md text-[15px] font-bold transition-colors duration-150 ease-out text-suave">Agresivo</button>
+                    <button type="button" role="radio" data-stance="BALANCED" class="h-9 rounded-md text-[15px] font-bold transition-colors duration-150 ease-out text-suave">Controlado</button>
+                    <button type="button" role="radio" data-stance="PASSIVE" class="h-9 rounded-md text-[15px] font-bold transition-colors duration-150 ease-out text-suave">Pasivo</button>
+                  </div>
+                  <h2 id="cockpitStanceHeadline" class="mt-2.5 font-num text-[30px] leading-none font-bold text-balance">Esperando datos…</h2>
+                  <p id="cockpitStanceReason" class="mt-1.5 text-[15px] leading-snug text-suave"></p>
+                </section>
+
+                <section aria-label="Ruta" class="border-t border-linea py-2.5">
+                  <div id="cockpitRouteBlock"></div>
+                </section>
+
+                <section aria-label="Indicación en vivo" class="border-t border-linea py-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-[13px] font-semibold text-suave">Indicación en vivo</span>
+                    <button id="speakCueBtn" type="button" class="flex h-8 items-center gap-1.5 rounded-md bg-panel px-3 text-[13px] font-semibold hover:bg-linea" title="Escuchar indicación con voz latina">🔈 Escuchar</button>
+                  </div>
+                  <div id="visualGoalAndVoice" class="mt-2 space-y-2"></div>
+                </section>
+              </div>
+
+              <div class="flex flex-col justify-around max-md:flex-[6]">
+                <section aria-label="Qué comprar" class="border-t border-linea py-2.5 md:border-0">
+                  <div id="cockpitBuyBlock"></div>
+                </section>
+
+                <section aria-label="Objetivos del mapa" class="border-t border-linea py-2.5">
+                  <div id="cockpitObjGrid" class="grid grid-cols-4 divide-x divide-linea"></div>
+                  <div id="objectiveTimersStrip" class="mt-2 flex-wrap gap-1.5" style="display: none;"></div>
+                </section>
+
+                <button id="cockpitNextSkillBtn" type="button" class="flex items-center gap-3 border-t border-linea py-2.5 text-left">
+                  <img id="cockpitNextSpellImg" alt="" class="hidden size-11 rounded-md" />
+                  <span class="flex-1">
+                    <span id="cockpitNextSkillTitle" class="block text-[17px] leading-tight font-bold">Sube tu habilidad</span>
+                    <span id="cockpitNextSkillSub" class="block text-[13px] text-suave">Toca para ver la matriz 1–18</span>
+                  </span>
+                  <i data-lucide="chevron-right" width="20" height="20" class="text-suave" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+
+            <!-- Hidden containers kept in sync for voice/stance hooks -->
+            <div class="hidden" aria-hidden="true">
+              <div id="playstyleStanceBar"></div>
+              <div id="visualFlowSteps"></div>
+              <div id="visualRouteBox"></div>
+            </div>
+          </div>
+
+          <!-- TAB: BUILD Y HABILIDADES -->
+          <div id="cockpitPanelBuild" data-cockpit-panel="build" class="hidden h-full">
+            <div class="flex min-h-full flex-col justify-between gap-1 pb-3 md:grid md:grid-cols-2 md:content-start md:gap-x-12">
+              <section class="py-3">
+                <div class="flex items-center gap-3">
+                  <img id="nextSpellImg" alt="" class="hidden size-14 rounded-md" />
+                  <div>
+                    <h2 id="skillNowBanner" class="font-num text-[30px] leading-none font-bold">-</h2>
+                    <p id="skillMaxSummary" class="mt-1 text-sm text-suave">Max: —</p>
+                    <span id="mistakeBadge" class="mt-1 hidden text-xs font-semibold text-oro">🔄 Ruta auto-corregida</span>
+                  </div>
+                </div>
+                <div id="classicSkillMatrix" class="mt-4 space-y-1.5"></div>
+                <p class="mt-2 pl-[82px] text-xs text-suave">Cada columna es un nivel, del 1 al 18. Verde: este nivel.</p>
+              </section>
+
+              <section class="border-t border-linea py-3 md:border-0">
+                <h2 class="text-[17px] font-bold">Tus objetos, en orden</h2>
+                <div id="buildCompSummary" class="mt-2"></div>
+                <ol id="buildList" class="mt-2.5 space-y-2"></ol>
+                <p id="buyHint" class="mt-2.5 text-sm text-suave"></p>
+              </section>
+
+              <section class="border-t border-linea pt-3 md:col-span-2">
+                <h2 class="text-[17px] font-bold">Cómo vas</h2>
+                <dl id="indicatorsList" class="mt-2 grid grid-cols-2 gap-x-5 gap-y-3 md:grid-cols-4"></dl>
+              </section>
+
+              <details class="rounded-lg bg-panel p-3 md:col-span-2">
+                <summary class="cursor-pointer text-[13px] font-semibold text-suave">🧠 Consejo del copiloto</summary>
+                <section id="adviceCard" class="advice-card mt-3 hidden">
+                  <div class="advice-meta">
+                    <span id="adviceProviderBadge">🧠 Copiloto IA</span>
+                    <button id="refreshAdviceBtn" class="btn btn-sm" type="button" title="Actualizar opinión ahora">🔄 Actualizar</button>
+                  </div>
+                  <div id="adviceHeadline" class="advice-headline"></div>
+                  <div id="adviceSpoken" class="advice-spoken"></div>
+                  <div id="adviceOptions" class="option-list"></div>
+                </section>
+              </details>
+            </div>
+          </div>
+
+          <!-- TAB: MAPA Y RIVAL -->
+          <div id="cockpitPanelMapa" data-cockpit-panel="mapa" class="hidden h-full">
+            <div class="flex min-h-full flex-col justify-between gap-3 py-3 md:grid md:grid-cols-2 md:content-start md:gap-x-12">
+              <section>
+                <div id="minimapBox" class="relative mx-auto aspect-square w-full max-w-[300px] overflow-hidden rounded-lg md:max-w-none"></div>
+                <p id="minimapCaption" class="mt-2 text-center text-sm text-suave"></p>
+              </section>
+
+              <section>
+                <div class="flex items-center gap-3">
+                  <img id="matchupEnemyImg" alt="" class="size-11 rounded-md" />
+                  <div>
+                    <h2 id="matchupTitle" class="font-num text-[26px] leading-none font-bold">Sin rival directo</h2>
+                    <p id="matchupSub" class="mt-1 text-[13px] text-suave"></p>
+                  </div>
+                </div>
+                <ol id="matchupRows" class="mt-3 divide-y divide-linea border-t border-linea"></ol>
+              </section>
+
+              <details class="rounded-lg bg-panel p-3 md:col-span-2">
+                <summary class="cursor-pointer text-[13px] font-semibold text-suave">📡 Radar, alertas y scouting</summary>
+                <div class="mt-3 space-y-3">
+                  <div id="gankRiskCard" class="card gank-risk-card hidden"></div>
+                  <div id="dangerStrip" class="card danger-strip hidden"></div>
+                  <div id="lobbyScoutingCard" class="card lobby-scout-card hidden"></div>
+                  <section id="laneRadarCard" class="card hidden">
+                    <div class="threat-bar-wrap" style="margin-bottom: 8px;">
+                      <div class="threat-header">
+                        <span id="threatAdLabel" style="color: #fb923c;">AD 50%</span>
+                        <span id="threatGoldDiff" style="color: var(--muted);">Equipo: 0g</span>
+                        <span id="threatApLabel" style="color: #60a5fa;">AP 50%</span>
+                      </div>
+                      <div class="threat-bar">
+                        <div id="threatAdBar" class="threat-ad" style="width: 50%;"></div>
+                        <div id="threatApBar" class="threat-ap" style="width: 50%;"></div>
+                      </div>
+                      <div id="threatBadges" class="badges"></div>
+                    </div>
+                    <div class="section-header" style="margin-bottom: 6px;">
+                      <span class="section-title">🏰 Estado de líneas y torres</span>
+                      <span id="towerScoreHint" class="muted" style="font-size: 10px; font-weight: 700;"></span>
+                    </div>
+                    <div id="laneList" class="lane-list"></div>
+                  </section>
+                </div>
+              </details>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <nav id="cockpitBottomNav" aria-label="Secciones" class="shrink-0 border-t border-linea bg-panel">
+        <div class="mx-auto grid max-w-xl grid-cols-3">
+          <button type="button" class="flex h-15 flex-col items-center justify-center gap-1 text-[13px] font-semibold whitespace-nowrap text-acento" data-cockpit-tab="ahora" aria-current="page">
+            <i data-lucide="crosshair" width="21" height="21" aria-hidden="true"></i>Ahora
+          </button>
+          <button type="button" class="flex h-15 flex-col items-center justify-center gap-1 text-[13px] font-semibold whitespace-nowrap text-suave hover:text-texto" data-cockpit-tab="build">
+            <i data-lucide="hammer" width="21" height="21" aria-hidden="true"></i>Build y Habilidades
+          </button>
+          <button type="button" class="flex h-15 flex-col items-center justify-center gap-1 text-[13px] font-semibold whitespace-nowrap text-suave hover:text-texto" data-cockpit-tab="mapa">
+            <i data-lucide="map" width="21" height="21" aria-hidden="true"></i>Mapa y Rival
+          </button>
+        </div>
+      </nav>
+    </section>
+
+    <!-- Hidden legacy container kept for the visual flow/voice hooks -->
+    <script src="/app.js?v=42"></script>
+    <script>
+      // Icons are rendered by Lucide; re-run after dynamic updates (see app.js refreshIcons()).
+      window.addEventListener('load', () => window.lucide?.createIcons());
+    </script>
   </body>
 </html>

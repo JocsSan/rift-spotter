@@ -154,7 +154,9 @@ function getPlayerItemGold(player: LivePlayer, patchService: PatchSyncService): 
   for (const item of player.items) {
     if (item.slot === 6) continue;
     const patchItem = patchService.getItemById(item.itemID);
-    const unitCost = item.price > 0 ? item.price : patchItem?.goldTotal ?? 0;
+    // Riot's Live Client API `item.price` is the combine/recipe cost, NOT the total item cost.
+    // Always prefer Data Dragon's `goldTotal` when available.
+    const unitCost = patchItem && patchItem.goldTotal > 0 ? patchItem.goldTotal : item.price > 0 ? item.price : 0;
     sum += unitCost * Math.max(1, item.count);
   }
   return sum;
@@ -494,52 +496,129 @@ export function computeBuildRoute(
   );
 
   const dynamicTagById = new Map<number, string>();
+  const compReasonById = new Map<number, string>();
+
+  const topAdNames = threatAnalysis.enemies
+    .filter((e) => e.damageProfile === 'AD')
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+  const topApNames = threatAnalysis.enemies
+    .filter((e) => e.damageProfile === 'AP')
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+  const tankNames = threatAnalysis.enemies
+    .filter((e) => e.isTank)
+    .slice(0, 2)
+    .map((e) => e.championName)
+    .join(', ');
+
+  const antiHealWhy = threatAnalysis.antiHealReason || 'Alta curación en el equipo rival.';
+  const antiShieldWhy = threatAnalysis.antiShieldReason || 'Escudos fuertes en el equipo rival.';
+  const antiAdWhy = topAdNames
+    ? `${threatAnalysis.adThreatPct}% daño físico rival (${topAdNames}).`
+    : `${threatAnalysis.adThreatPct}% daño físico en el equipo rival.`;
+  const antiApWhy = topApNames
+    ? `${threatAnalysis.apThreatPct}% daño mágico rival (${topApNames}).`
+    : `${threatAnalysis.apThreatPct}% daño mágico en el equipo rival.`;
+  const antiArmorWhy = tankNames
+    ? `Rivales acumulando Armadura (${tankNames}).`
+    : '2 o más rivales acumulando Armadura.';
+  const antiMrWhy = tankNames
+    ? `Rivales acumulando Resist. Mágica (${tankNames}).`
+    : '2 o más rivales acumulando Resist. Mágica.';
+
   if (threatAnalysis.needsAntiShield && plannedCorePool.includes(SERPENTS_FANG_ID)) {
     dynamicTagById.set(SERPENTS_FANG_ID, '🛡️ ANTI-ESCUDOS');
+    compReasonById.set(SERPENTS_FANG_ID, antiShieldWhy);
   }
-  const injectReactiveItem = (itemId: number, tagLabel: string, preferSlot: number) => {
+  const injectReactiveItem = (itemId: number, tagLabel: string, reason: string, preferSlot: number) => {
     if (!patchService.isValidItemId(itemId)) return;
     if (!isSupport && SUPPORT_ONLY_IDS.has(itemId)) return;
-    if (plannedCorePool.includes(itemId)) {
+    const existingIdx = plannedCorePool.indexOf(itemId);
+    if (existingIdx !== -1 && existingIdx < 5) {
       dynamicTagById.set(itemId, tagLabel);
+      compReasonById.set(itemId, reason);
       return;
     }
-    const existingWithoutSlot = plannedCorePool.filter((_, idx) => idx !== preferSlot);
+    if (existingIdx >= 5) {
+      plannedCorePool.splice(existingIdx, 1);
+    }
+    const visibleFive = plannedCorePool.slice(0, 5);
+    const existingWithoutSlot = visibleFive.filter((_, idx) => idx !== preferSlot);
     if (hasMutualExclusivityConflict(itemId, existingWithoutSlot, patchService)) return;
     // Never overwrite an item the player already owns!
-    const targetIdx = plannedCorePool.findIndex((id, idx) => idx >= preferSlot && !ownedIds.has(id));
+    const targetIdx = plannedCorePool.findIndex((id, idx) => idx >= preferSlot && idx < 5 && !ownedIds.has(id));
     if (targetIdx !== -1) {
       plannedCorePool[targetIdx] = itemId;
     } else if (plannedCorePool.length < 5) {
       plannedCorePool.push(itemId);
     }
     dynamicTagById.set(itemId, tagLabel);
+    compReasonById.set(itemId, reason);
   };
 
-  // Truly dynamic threat-reactive adaptation on unowned slots
-  if (threatAnalysis.needsAntiHeal && !plannedCorePool.some((id) => patchService.getItemById(id)?.isAntiHeal)) {
+  // Truly dynamic threat-reactive adaptation on the actual visible 5 core slots
+  const topFive = () => plannedCorePool.slice(0, 5);
+  if (threatAnalysis.needsAntiHeal && !topFive().some((id) => patchService.getItemById(id)?.isAntiHeal)) {
     const antiHealId = isSupport || isTank ? 3075 : isAp ? 3165 : myRole === 'BOTTOM' ? 3033 : 6609;
-    injectReactiveItem(antiHealId, '🩸 ANTI-CURA', 2);
+    injectReactiveItem(antiHealId, '🩸 ANTI-CURA', antiHealWhy, 2);
   }
-  if (!isSupport && threatAnalysis.apThreatPct >= 56 && !plannedCorePool.some((id) => patchService.getItemById(id)?.isMagicResist)) {
+  if (!isSupport && threatAnalysis.apThreatPct >= 56 && !topFive().some((id) => patchService.getItemById(id)?.isMagicResist)) {
     const mrId = isTank ? 4401 : isAp ? 3102 : 3156;
-    injectReactiveItem(mrId, '🛡️ ANTI-AP', 2);
+    injectReactiveItem(mrId, '🛡️ ANTI-AP', antiApWhy, 2);
   }
-  if (!isSupport && threatAnalysis.adThreatPct >= 62 && !plannedCorePool.some((id) => patchService.getItemById(id)?.isArmor)) {
+  if (!isSupport && threatAnalysis.adThreatPct >= 62 && !topFive().some((id) => patchService.getItemById(id)?.isArmor)) {
     const armorId = isTank ? 3075 : isAp ? 3157 : 6333;
-    injectReactiveItem(armorId, '🛡️ ANTI-AD', 2);
+    injectReactiveItem(armorId, '🛡️ ANTI-AD', antiAdWhy, 2);
   }
-  if (!isSupport && threatAnalysis.needsArmorPen && !isAp && !plannedCorePool.some((id) => patchService.getItemById(id)?.isArmorPen)) {
+  if (
+    !isSupport &&
+    !isTank &&
+    threatAnalysis.needsArmorPen &&
+    !isAp &&
+    !topFive().some((id) => patchService.getItemById(id)?.isArmorPen)
+  ) {
     const penId = myRole === 'BOTTOM' ? 3036 : 3071;
-    injectReactiveItem(penId, '🗡️ ANTI-TANQUE', 3);
+    injectReactiveItem(penId, '🗡️ ANTI-TANQUE', antiArmorWhy, 3);
   }
-  if (!isSupport && threatAnalysis.needsMagicPen && isAp && !plannedCorePool.some((id) => patchService.getItemById(id)?.isMagicPen)) {
-    injectReactiveItem(3135, '🔮 PEN. MÁGICA', 3);
+  if (!isSupport && !isTank && threatAnalysis.needsMagicPen && isAp && !topFive().some((id) => patchService.getItemById(id)?.isMagicPen)) {
+    injectReactiveItem(3135, '🔮 PEN. MÁGICA', antiMrWhy, 3);
+  }
+
+  // Also tag core items already in the build when they directly counter this match's composition
+  for (const id of plannedCorePool) {
+    if (dynamicTagById.has(id)) continue;
+    const item = patchService.getItemById(id);
+    if (!item) continue;
+    if (threatAnalysis.needsAntiHeal && item.isAntiHeal) {
+      dynamicTagById.set(id, '🩸 ANTI-CURA');
+      compReasonById.set(id, antiHealWhy);
+    } else if (!isSupport && threatAnalysis.needsArmorPen && !isAp && item.isArmorPen) {
+      dynamicTagById.set(id, '🗡️ ANTI-TANQUE');
+      compReasonById.set(id, antiArmorWhy);
+    } else if (!isSupport && threatAnalysis.needsMagicPen && isAp && item.isMagicPen) {
+      dynamicTagById.set(id, '🔮 PEN. MÁGICA');
+      compReasonById.set(id, antiMrWhy);
+    } else if (!isSupport && threatAnalysis.apThreatPct >= 52 && item.isMagicResist) {
+      dynamicTagById.set(id, '🛡️ ANTI-AP');
+      compReasonById.set(id, antiApWhy);
+    } else if (!isSupport && threatAnalysis.adThreatPct >= 58 && item.isArmor) {
+      dynamicTagById.set(id, '🛡️ ANTI-AD');
+      compReasonById.set(id, antiAdWhy);
+    }
   }
 
   const finalCore = deduplicateExclusiveItemList(plannedCorePool, [], patchService).slice(0, 5);
 
-  const rawSteps: Array<{ label: string; itemId: number; customOwned?: boolean; dynamicTag?: string }> = [];
+  const rawSteps: Array<{
+    label: string;
+    itemId: number;
+    customOwned?: boolean;
+    dynamicTag?: string;
+    compReason?: string;
+  }> = [];
   const realEquipment = getRealEquipmentItems(me.items);
   if (plan.starterIds[0]) {
     rawSteps.push({
@@ -549,33 +628,47 @@ export function computeBuildRoute(
     });
   }
   if (finalCore[0]) {
-    rawSteps.push({ label: '1.º Core', itemId: finalCore[0], dynamicTag: dynamicTagById.get(finalCore[0]) });
+    rawSteps.push({
+      label: '1.º Core',
+      itemId: finalCore[0],
+      dynamicTag: dynamicTagById.get(finalCore[0]),
+      compReason: compReasonById.get(finalCore[0]),
+    });
   }
   const effectiveBootsId = ownedBootsItem?.itemID ?? plan.bootsId;
   if (effectiveBootsId) {
+    const bootsAntiAp = effectiveBootsId === 3111 && threatAnalysis.apThreatPct >= 52;
+    const bootsAntiAd = effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 58;
     rawSteps.push({
       label: 'Botas',
       itemId: effectiveBootsId,
       customOwned: hasUpgradedBoots,
-      dynamicTag:
-        !hasUpgradedBoots && effectiveBootsId === 3111 && threatAnalysis.apThreatPct >= 54
-          ? '🛡️ ANTI-AP'
-          : !hasUpgradedBoots && effectiveBootsId === 3047 && threatAnalysis.adThreatPct >= 62
-            ? '🛡️ ANTI-AD'
-            : undefined,
+      dynamicTag: bootsAntiAp ? '🛡️ ANTI-AP' : bootsAntiAd ? '🛡️ ANTI-AD' : undefined,
+      compReason: bootsAntiAp ? antiApWhy : bootsAntiAd ? antiAdWhy : undefined,
     });
   }
   if (finalCore[1]) {
-    rawSteps.push({ label: '2.º Core', itemId: finalCore[1], dynamicTag: dynamicTagById.get(finalCore[1]) });
+    rawSteps.push({
+      label: '2.º Core',
+      itemId: finalCore[1],
+      dynamicTag: dynamicTagById.get(finalCore[1]),
+      compReason: compReasonById.get(finalCore[1]),
+    });
   }
   if (finalCore[2]) {
-    rawSteps.push({ label: '3.º Core', itemId: finalCore[2], dynamicTag: dynamicTagById.get(finalCore[2]) });
+    rawSteps.push({
+      label: '3.º Core',
+      itemId: finalCore[2],
+      dynamicTag: dynamicTagById.get(finalCore[2]),
+      compReason: compReasonById.get(finalCore[2]),
+    });
   }
   if (finalCore[3]) {
     rawSteps.push({
       label: dynamicTagById.get(finalCore[3]) ? '4.º Situac.' : '4.º Core',
       itemId: finalCore[3],
       dynamicTag: dynamicTagById.get(finalCore[3]),
+      compReason: compReasonById.get(finalCore[3]),
     });
   }
   if (finalCore[4]) {
@@ -583,6 +676,7 @@ export function computeBuildRoute(
       label: dynamicTagById.get(finalCore[4]) ? '5.º Situac.' : '5.º Late',
       itemId: finalCore[4],
       dynamicTag: dynamicTagById.get(finalCore[4]),
+      compReason: compReasonById.get(finalCore[4]),
     });
   }
 
@@ -604,7 +698,8 @@ export function computeBuildRoute(
       iconUrl: item.iconUrl,
       owned,
       isCurrentTarget,
-      ...(st.dynamicTag ? { dynamicTag: st.dynamicTag } : {}),
+      ...(st.dynamicTag ? { dynamicTag: st.dynamicTag, isCompAdapted: true } : {}),
+      ...(st.compReason ? { compReason: st.compReason } : {}),
     });
   }
 
@@ -830,36 +925,58 @@ export function computeTowerState(liveData: LiveGameData): TowerStateSummary {
   let totalAllyDown = 0;
   let totalEnemyDown = 0;
 
+  const seenTurretKeys = new Set<string>();
+  const latestNexusKillByKey = new Map<string, { team: 'ORDER' | 'CHAOS'; eventTime: number }>();
+
   for (const ev of liveData.events?.Events ?? []) {
     if (ev.EventName !== 'TurretKilled' || !ev.TurretKilled) continue;
     const raw = ev.TurretKilled;
-    const turretTeam: 'ORDER' | 'CHAOS' | null = raw.includes('_T1_')
-      ? 'ORDER'
-      : raw.includes('_T2_')
-        ? 'CHAOS'
-        : null;
+    const turretTeam: 'ORDER' | 'CHAOS' | null =
+      raw.includes('_T1_') || raw.includes('_TOrder_') || raw.includes('_T100_')
+        ? 'ORDER'
+        : raw.includes('_T2_') || raw.includes('_TChaos_') || raw.includes('_T200_')
+          ? 'CHAOS'
+          : null;
     if (!turretTeam) continue;
+
+    const isNexusTurret = /_C_0[12]_|_P[45]_|Nexus/i.test(raw);
+    if (isNexusTurret) {
+      latestNexusKillByKey.set(raw, { team: turretTeam, eventTime: ev.EventTime });
+      continue;
+    }
+
+    if (seenTurretKeys.has(raw)) continue;
+    seenTurretKeys.add(raw);
 
     const isAllyTurret = turretTeam === myTeam;
     if (isAllyTurret) totalAllyDown += 1;
     else totalEnemyDown += 1;
 
-    const lane: 'TOP' | 'MIDDLE' | 'BOTTOM' | null = raw.includes('_L_')
-      ? 'TOP'
-      : raw.includes('_C_')
-        ? 'MIDDLE'
-        : raw.includes('_R_')
-          ? 'BOTTOM'
-          : null;
+    const lane: 'TOP' | 'MIDDLE' | 'BOTTOM' | null =
+      raw.includes('_L_') || raw.includes('_L0_')
+        ? 'TOP'
+        : raw.includes('_C_') || raw.includes('_L1_')
+          ? 'MIDDLE'
+          : raw.includes('_R_') || raw.includes('_L2_')
+            ? 'BOTTOM'
+            : null;
     if (!lane) continue;
 
-    const isOuterT1 = raw.includes('_03_') || raw.includes('Outer');
+    const isOuterT1 = raw.includes('_03_') || raw.includes('_P3_') || raw.includes('Outer');
     if (isAllyTurret) {
       byLane[lane].allyDown += 1;
       if (isOuterT1) byLane[lane].allyT1Alive = false;
     } else {
       byLane[lane].enemyDown += 1;
       if (isOuterT1) byLane[lane].enemyT1Alive = false;
+    }
+  }
+
+  // Count Nexus turrets currently down (they respawn after 180s in modern LoL)
+  for (const { team, eventTime } of latestNexusKillByKey.values()) {
+    if (gameTimeSec - Math.floor(eventTime) < 180) {
+      if (team === myTeam) totalAllyDown += 1;
+      else totalEnemyDown += 1;
     }
   }
 
@@ -1163,89 +1280,155 @@ export function computeGlanceableTacticalPlan(params: {
           ? '👾 HERALDO / DRAGÓN'
           : '👑 BARÓN / ALMA');
 
-  const myLaneKeyForStance = myRole === 'TOP' || myRole === 'MIDDLE' || myRole === 'BOTTOM' ? myRole : 'BOTTOM';
-  const allyT1AliveForStance = towerState.byLane[myLaneKeyForStance].allyT1Alive;
-  const myLaneDeltaForStance = laneDeltas.find((l) => l.role === myRole);
-  const myKdaLead = me.scores.kills - me.scores.deaths;
+  // --- Postura (AGRESIVO / CONTROLADO / PASIVO) basada en mi rival directo de línea (cualquier rol) ---
+  const myLaneKeyForStance = myRole === 'TOP' || myRole === 'MIDDLE' || myRole === 'BOTTOM' ? myRole : null;
+  const myLaneTowerForStance = myLaneKeyForStance ? towerState.byLane[myLaneKeyForStance] : null;
+  const rivalDelta = laneDeltas.find((l) => l.role === myRole) ?? null;
+  const rivalPlayer = rivalDelta
+    ? (liveData?.allPlayers.find((p) => p.team !== me.team && p.championName === rivalDelta.enemyChampion) ?? null)
+    : null;
+  const rivalThreat = rivalDelta
+    ? (threatAnalysis.enemies.find((e) => e.championName === rivalDelta.enemyChampion) ?? null)
+    : null;
+  const enemyNameForStance = rivalDelta?.enemyChampion ?? 'tu rival';
 
-  const computePlaystyleStance = (): PlaystyleStance => {
-    if (myRole === 'JUNGLE') {
-      const kdaNet = me.scores.kills + me.scores.assists * 0.5 - me.scores.deaths;
-      if (kdaNet >= 2 || (bestLane && bestLane.gankSetupScore >= 75 && !dangerLane)) {
-        return {
-          mode: 'AGGRESSIVE',
-          badge: '🔥 PRESIÓN / INVADE',
-          headline: 'Impón ritmo en río y líneas ganadoras',
-          reason: bestLane && bestLane.gankSetupScore >= 75
-            ? `Tienes ventaja y buen setup en ${bestLane.role} (${bestLane.gankSetupScore}%) → presiona objetivos e invade.`
-            : 'Vas por delante → busca escaramuzas con prioridad de línea.',
-        };
-      }
-      if (me.scores.deaths >= me.scores.kills + 2 || (dangerLane && (!bestLane || bestLane.gankSetupScore < 60))) {
-        return {
-          mode: 'PASSIVE',
-          badge: '🛡️ FARMEO SEGURO',
-          headline: 'Evita peleas forzadas y escala con CS',
-          reason: dangerLane
-            ? `El rival lleva peligro en ${dangerLane.enemyChampion} → limpia tu lado seguro y cede peleas malas.`
-            : 'Vas atrás en muertes → asegura campamentos y contragankea con ventaja.',
-        };
-      }
-      return {
-        mode: 'BALANCED',
-        badge: '⚖️ TEMPO / OBJETIVOS',
-        headline: 'Alterna campamentos con ventanas claras',
-        reason: 'Partida pareja → limpia eficiente y cobra gank u objetivo cuando haya prioridad.',
-      };
-    }
+  const kdaNetOf = (p: { scores: { kills: number; deaths: number; assists: number } }): number =>
+    p.scores.kills + 0.25 * p.scores.assists - p.scores.deaths;
+  const clampStance = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
-    if (
-      gankRisk?.level === 'HIGH' ||
-      myLaneDeltaForStance?.status === 'DANGER_1V2' ||
-      myLaneDeltaForStance?.status === 'LOSING' ||
-      (!allyT1AliveForStance && myLaneDeltaForStance?.status !== 'WINNING')
-    ) {
-      const reason =
-        gankRisk?.level === 'HIGH'
-          ? `Riesgo de gank ALTO (${gankRisk.scorePct}%) — no cruces mitad de línea, farmea bajo torre.`
-          : myLaneDeltaForStance?.status === 'DANGER_1V2'
-            ? `Rival muy fuerte (${myLaneDeltaForStance.enemyChampion}) — no pelees solo, espera ayuda.`
-            : myLaneDeltaForStance?.status === 'LOSING'
-              ? `Vas atrás en línea (${myLaneDeltaForStance.levelDiff} niv / ${myLaneDeltaForStance.goldDiffItems}g) — juega corto y espera a tu jungla.`
-              : 'Tu torre T1 cayó — no cruces el río sin visión ni aliados.';
-      return {
-        mode: 'PASSIVE',
-        badge: '🛡️ JUEGA PASIVO',
-        headline: 'Farm seguro y respeta la ventaja rival',
-        reason,
-      };
-    }
-
-    if (
-      myLaneDeltaForStance?.status === 'WINNING' ||
-      (myKdaLead >= 2 && teamGoldDiff >= 0) ||
-      Boolean(gankRisk?.enemyJunglerDead)
-    ) {
-      const reason = gankRisk?.enemyJunglerDead
-        ? `Jungla rival muerto (${gankRisk.enemyJunglerName ?? 'JG'}) → castiga, busca trades y presiona placas.`
-        : 'Sacas ventaja en línea y jungla rival sin presión alta → busca trades, empuja y saca placas.';
-      return {
-        mode: 'AGGRESSIVE',
-        badge: '🔥 JUEGA AGRESIVO',
-        headline: 'Castiga al rival y convierte tu ventaja',
-        reason,
-      };
-    }
-
-    return {
-      mode: 'BALANCED',
-      badge: '⚖️ JUEGA CONTROLADO',
-      headline: 'Trades cortos y control de oleada',
-      reason: 'Línea pareja → prioriza farm, pokea cuando el rival gaste cooldowns y mantén visión.',
-    };
+  type StanceFactor = { value: number; text: string };
+  const stanceFactors: StanceFactor[] = [];
+  let stanceScore = 0;
+  const addStanceFactor = (value: number, text: string): void => {
+    if (Math.abs(value) < 0.2) return;
+    stanceScore += value;
+    stanceFactors.push({ value, text });
   };
 
-  const playstyleStance = computePlaystyleStance();
+  if (rivalDelta) {
+    addStanceFactor(
+      clampStance(rivalDelta.goldDiffItems / 1000, -3, 3),
+      `${rivalDelta.goldDiffItems >= 0 ? '+' : ''}${rivalDelta.goldDiffItems}g en ítems vs ${enemyNameForStance}`,
+    );
+    addStanceFactor(
+      clampStance(rivalDelta.levelDiff * 0.75, -2, 2),
+      `${rivalDelta.levelDiff >= 0 ? '+' : ''}${rivalDelta.levelDiff} nivel(es) vs ${enemyNameForStance}`,
+    );
+    if (rivalPlayer) {
+      const kdaEdge = clampStance((kdaNetOf(me) - kdaNetOf(rivalPlayer)) * 0.4, -2, 2);
+      addStanceFactor(
+        kdaEdge,
+        `K/D/A ${me.scores.kills}/${me.scores.deaths}/${me.scores.assists} vs ${rivalPlayer.scores.kills}/${rivalPlayer.scores.deaths}/${rivalPlayer.scores.assists} de ${enemyNameForStance}`,
+      );
+    }
+    if (rivalDelta.status === 'DANGER_1V2') {
+      addStanceFactor(-1, `${enemyNameForStance} te supera 1v2 en tu línea`);
+    }
+    if (rivalThreat && rivalThreat.threatWeight >= 5) {
+      addStanceFactor(-0.5, `${enemyNameForStance} es amenaza alta (peso ${rivalThreat.threatWeight.toFixed(1)})`);
+    }
+  }
+
+  if (myLaneTowerForStance) {
+    if (!myLaneTowerForStance.allyT1Alive) addStanceFactor(-1, 'tu torre T1 de línea cayó');
+    if (!myLaneTowerForStance.enemyT1Alive) addStanceFactor(0.75, 'la T1 rival de tu línea cayó');
+  }
+
+  if (gankRisk?.applicable && gankRisk.level === 'HIGH') {
+    addStanceFactor(-2, `riesgo de gank ALTO (${gankRisk.scorePct}%)`);
+  } else if (gankRisk?.applicable && gankRisk.level === 'MEDIUM') {
+    addStanceFactor(-0.5, `riesgo de gank medio (${gankRisk.scorePct}%)`);
+  }
+  if (gankRisk?.enemyJunglerDead) {
+    addStanceFactor(myRole === 'JUNGLE' ? 1 : 0.5, `jungla rival muerta (${gankRisk.enemyJunglerName ?? 'JG'})`);
+  }
+
+  if (teamGoldDiff >= 2000) {
+    addStanceFactor(0.5, `equipo +${Math.round(teamGoldDiff / 1000)}k de oro en objetos`);
+  } else if (teamGoldDiff <= -2000) {
+    addStanceFactor(-0.5, `equipo ${Math.round(teamGoldDiff / 1000)}k de oro en objetos`);
+  }
+
+  const rawStanceMode: PlaystyleStance['mode'] =
+    stanceScore >= 2.5 ? 'AGGRESSIVE' : stanceScore <= -2 ? 'PASSIVE' : 'BALANCED';
+  // Peligro crítico (gank alto o 1v2 en mi línea) baja a PASIVO de inmediato, sin histéresis.
+  const criticalPassive =
+    (gankRisk?.applicable && gankRisk.level === 'HIGH') || rivalDelta?.status === 'DANGER_1V2';
+
+  // Histéresis en tiempo de juego: un cambio de modo debe sostenerse STANCE_HOLD_SEC segundos.
+  const STANCE_HOLD_SEC = 10;
+  const gameTimeNow = liveData?.gameData.gameTime ?? 0;
+  let stanceMode: PlaystyleStance['mode'] = rawStanceMode;
+  if (tracker) {
+    const mem = tracker.stanceMemory;
+    if (!mem || mem.championName !== me.championName || gameTimeNow < mem.lastGameTime) {
+      tracker.stanceMemory = {
+        championName: me.championName,
+        mode: rawStanceMode,
+        candidate: rawStanceMode,
+        candidateSince: gameTimeNow,
+        lastGameTime: gameTimeNow,
+      };
+    } else {
+      mem.lastGameTime = gameTimeNow;
+      if (criticalPassive) {
+        mem.mode = 'PASSIVE';
+        mem.candidate = 'PASSIVE';
+        mem.candidateSince = gameTimeNow;
+      } else if (rawStanceMode === mem.mode) {
+        mem.candidate = rawStanceMode;
+        mem.candidateSince = gameTimeNow;
+      } else {
+        if (mem.candidate !== rawStanceMode) {
+          mem.candidate = rawStanceMode;
+          mem.candidateSince = gameTimeNow;
+        }
+        if (gameTimeNow - mem.candidateSince >= STANCE_HOLD_SEC) {
+          mem.mode = rawStanceMode;
+          mem.candidateSince = gameTimeNow;
+        }
+      }
+    }
+    stanceMode = tracker.stanceMemory?.mode ?? rawStanceMode;
+  } else if (criticalPassive) {
+    stanceMode = 'PASSIVE';
+  }
+
+  // Motivo: solo factores que apoyan el modo mostrado (si no hay, los más fuertes).
+  const dirForMode = stanceMode === 'AGGRESSIVE' ? 1 : stanceMode === 'PASSIVE' ? -1 : 0;
+  const supporting = dirForMode === 0 ? [] : stanceFactors.filter((f) => Math.sign(f.value) === dirForMode);
+  const pool = supporting.length > 0 ? supporting : stanceFactors;
+  const topFactorTexts = [...pool]
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+    .slice(0, 2)
+    .map((f) => f.text);
+  const reasonCore = topFactorTexts.length > 0 ? topFactorTexts.join(' · ') : 'línea pareja y sin amenazas claras';
+  const scoreLabel = `${stanceScore >= 0 ? '+' : ''}${stanceScore.toFixed(1)}`;
+
+  const playstyleStance: PlaystyleStance =
+    stanceMode === 'AGGRESSIVE'
+      ? {
+          mode: 'AGGRESSIVE',
+          badge: '🔥 JUEGA AGRESIVO',
+          headline: `Castiga a ${enemyNameForStance} y convierte tu ventaja`,
+          reason: `${reasonCore} (puntaje ${scoreLabel})`,
+          score: Number(stanceScore.toFixed(2)),
+        }
+      : stanceMode === 'PASSIVE'
+        ? {
+            mode: 'PASSIVE',
+            badge: '🛡️ JUEGA PASIVO',
+            headline: `Farm seguro y respeta a ${enemyNameForStance}`,
+            reason: `${reasonCore} (puntaje ${scoreLabel})`,
+            score: Number(stanceScore.toFixed(2)),
+          }
+        : {
+            mode: 'BALANCED',
+            badge: '⚖️ JUEGA CONTROLADO',
+            headline: `Trades cortos y control de oleada vs ${enemyNameForStance}`,
+            reason: `${reasonCore} (puntaje ${scoreLabel})`,
+            score: Number(stanceScore.toFixed(2)),
+          };
 
   const primaryBuy = affordablePrimary ?? candidateItems[0];
   const step1Buy: TacticalFlowStep = shouldBackNow && primaryBuy
@@ -1346,7 +1529,7 @@ export function computeGlanceableTacticalPlan(params: {
 
     const isLateMacro = gameTimeSec >= 1080;
     const backCount = tracker?.backCount ?? 0;
-    const isPostBackHalfClear = !isLateMacro && !recentFight && backCount >= 1 && campsClearedInCycle < 3;
+    const isPostBackHalfClear = !isLateMacro && !recentFight && backCount >= 1 && campsClearedInCycle <= 3;
 
     let halfClearLabel = 'BOTSIDE';
     let halfClearCamps: Array<{ icon: string; name: string }> = [];
@@ -2215,13 +2398,20 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
   const inhibKills = events.filter((e) => e.EventName === 'InhibKilled');
   const latestInhibByKey = new Map<string, number>();
   for (const ev of inhibKills) {
-    const key = ev.TurretKilled ?? `inhib_${ev.EventID}`;
+    const key = ev.InhibKilled ?? ev.TurretKilled ?? `inhib_${ev.EventID}`;
     latestInhibByKey.set(key, ev.EventTime);
   }
   for (const [key, killTime] of latestInhibByKey.entries()) {
     const rem = Math.floor(killTime) + 300 - gameTime;
     if (rem > 0) {
-      const laneTag = key.includes('_L_') ? 'Top' : key.includes('_C_') ? 'Mid' : key.includes('_R_') ? 'Bot' : '';
+      const laneTag =
+        key.includes('_L_') || key.includes('_L0_')
+          ? 'Top'
+          : key.includes('_C_') || key.includes('_L1_')
+            ? 'Mid'
+            : key.includes('_R_') || key.includes('_L2_')
+              ? 'Bot'
+              : '';
       timers.push({
         id: `inhib_${key}`,
         label: laneTag ? `Inhib ${laneTag}` : 'Inhibidor',
@@ -2239,7 +2429,7 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
     (e) =>
       e.EventName === 'TurretKilled' &&
       typeof e.TurretKilled === 'string' &&
-      /_C_0[12]_/i.test(e.TurretKilled),
+      /_C_0[12]_|_P[45]_|Nexus/i.test(e.TurretKilled),
   );
   const latestNexusByKey = new Map<string, number>();
   for (const ev of nexusTurretKills) {

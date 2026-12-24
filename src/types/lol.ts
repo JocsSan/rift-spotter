@@ -138,6 +138,7 @@ export interface LiveEvent {
   DragonType?: string;
   Stolen?: string;
   TurretKilled?: string;
+  InhibKilled?: string;
 }
 
 export interface LiveGameData {
@@ -328,6 +329,8 @@ export interface LiveTrackerContext {
   manualJungleDirection?: JungleDirection;
   manualRoleOverride?: RoleOverride;
   backCount?: number;
+  /** Memoria de histéresis de la postura (se reinicia al cambiar de campeón o partida). */
+  stanceMemory?: StanceMemory;
 }
 
 export interface AllyGankWindow {
@@ -363,6 +366,16 @@ export interface PlaystyleStance {
   badge: string;
   headline: string;
   reason: string;
+  /** Puntaje crudo del modelo (positivo = favorable a agresivo). */
+  score?: number;
+}
+
+export interface StanceMemory {
+  championName: string;
+  mode: PlaystyleStance['mode'];
+  candidate: PlaystyleStance['mode'];
+  candidateSince: number;
+  lastGameTime: number;
 }
 
 export interface GlanceableTacticalPlan {
@@ -398,6 +411,8 @@ export interface BuildRouteStep {
   owned: boolean;
   isCurrentTarget: boolean;
   dynamicTag?: string;
+  compReason?: string;
+  isCompAdapted?: boolean;
 }
 
 export interface ObjectiveTimerEntry {

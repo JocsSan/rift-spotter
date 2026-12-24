@@ -26,7 +26,9 @@ export class LiveClientMonitorService extends EventEmitter {
   private trackedProgressChampion = '';
   private backCount = 0;
   private prevTrackHealth = 0;
+  private prevTrackCs = 0;
   private lastCycleResetGameTimeSec = -999;
+  private readonly trackerContext: LiveTrackerContext = {};
 
   start(): void {
     if (this.timer) return;
@@ -56,14 +58,16 @@ export class LiveClientMonitorService extends EventEmitter {
   }
 
   getTrackerContext(): LiveTrackerContext {
-    return {
+    // Single persistent object so engine-side memory (e.g. stance hysteresis) survives across polls.
+    Object.assign(this.trackerContext, {
       spentSkillHistory: this.getSpentSkillHistory(),
       csAtLastBase: this.csAtLastBase,
       lastPurchaseGameTimeSec: this.lastPurchaseGameTimeSec,
       manualJungleDirection: this.manualJungleDirection,
       manualRoleOverride: this.manualRoleOverride,
       backCount: this.backCount,
-    };
+    });
+    return this.trackerContext;
   }
 
   setJungleDirectionOverride(direction: JungleDirection): void {
@@ -87,6 +91,7 @@ export class LiveClientMonitorService extends EventEmitter {
       this.trackedProgressChampion = '';
       this.backCount = 0;
       this.prevTrackHealth = 0;
+      this.prevTrackCs = 0;
       this.lastCycleResetGameTimeSec = -999;
       return;
     }
@@ -122,6 +127,7 @@ export class LiveClientMonitorService extends EventEmitter {
       this.manualJungleDirection = 'AUTO';
       this.backCount = 0;
       this.prevTrackHealth = currentHealth;
+      this.prevTrackCs = currentCs;
       this.lastCycleResetGameTimeSec = -999;
       return;
     }
@@ -133,15 +139,20 @@ export class LiveClientMonitorService extends EventEmitter {
       itemSig !== this.prevItemIdsSig &&
       currentGold <= this.prevGold - 50;
 
-    // Detect fountain heal recall while alive (even if player didn't buy an item)
+    // Detect fountain heal recall while alive (strict guard so Smite / Honeyfruit / heals never reset mid-jungle)
+    const resourceMax = Math.max(0, stats?.resourceMax ?? 0);
+    const resourceValue = Math.max(0, stats?.resourceValue ?? 0);
+    const resourceFull = resourceMax <= 0 || resourceValue >= resourceMax * 0.98;
     const fountainHealed =
       !me.isDead &&
       gameTime >= 150 &&
+      currentCs === this.prevTrackCs &&
       maxHealth > 0 &&
-      currentHealth >= maxHealth * 0.97 &&
+      currentHealth >= maxHealth * 0.99 &&
       this.prevTrackHealth > 0 &&
-      currentHealth - this.prevTrackHealth >= maxHealth * 0.25 &&
-      gameTime - this.lastCycleResetGameTimeSec >= 45;
+      currentHealth - this.prevTrackHealth >= maxHealth * 0.45 &&
+      resourceFull &&
+      gameTime - this.lastCycleResetGameTimeSec >= 60;
 
     if (boughtSomething) {
       // Ignore Level-1 fountain starter buys (< 75s) for the 40s post-purchase cooldown so starter/route updates stay instant
@@ -170,6 +181,7 @@ export class LiveClientMonitorService extends EventEmitter {
     this.prevItemIdsSig = itemSig;
     this.prevWasDeadForReset = Boolean(me.isDead);
     this.prevTrackHealth = currentHealth;
+    this.prevTrackCs = currentCs;
   }
 
   private trackSkillHistory(data: LiveGameData | null): void {
