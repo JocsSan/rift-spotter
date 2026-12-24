@@ -431,6 +431,14 @@ export interface MatchupLevelPlan {
   keyThreatTip: string;
 }
 
+export interface LobbyScoutEntry {
+  championName: string;
+  role: Role;
+  iconUrl: string;
+  threatLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  tags: string[];
+}
+
 export interface GameMathSnapshot {
   patchVersion: string;
   dataSource?: string;gameTimeSec: number;
@@ -459,6 +467,7 @@ export interface GameMathSnapshot {
   objectiveTimers?: ObjectiveTimerEntry[];
   baronBuff?: BaronBuffState | null;
   matchupPlan?: MatchupLevelPlan | null;
+  lobbyScouting?: LobbyScoutEntry[];
   tacticalPlan: GlanceableTacticalPlan;
   skillPlan: SkillOrderPlan;
   buildRoute: BuildRouteStep[];

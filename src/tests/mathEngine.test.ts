@@ -983,6 +983,27 @@ test('AI Macro Coach: buildMacroCoachReport identifies Top 3 strengths and Top 3
   assert.equal(report.lastMatch?.championName, 'Viego');
 });
 
+test('Reactive Spells & Lobby Scouting: recommends Cleanse vs heavy CC and produces actionable enemy tags', async () => {
+  const patchService = new PatchSyncService();
+  const { recommendSummonerSpells } = await import('../engine/runeAndBuildBuilder.js');
+  const spells = recommendSummonerSpells({
+    championName: 'Jinx',
+    role: 'BOTTOM',
+    enemyHasHighHeal: false,
+    enemyHeavyCc: true,
+    enemyHeavyAp: false,
+    enemyHeavyAd: false,
+  });
+  assert.equal(spells.spell2Id, 1, 'ADC should get Cleanse (1) against heavy CC');
+  assert.ok(spells.label.includes('Limpiar'));
+
+  const live = getDemoScenario('jungle_midgame').liveData!;
+  const snap = buildGameMathSnapshot(live, patchService);
+  assert.ok(Array.isArray(snap.lobbyScouting) && snap.lobbyScouting!.length === 5);
+  assert.ok(snap.lobbyScouting!.some((e) => e.tags.some((t) => t.includes('Fed'))));
+});
+
+
 
 
 

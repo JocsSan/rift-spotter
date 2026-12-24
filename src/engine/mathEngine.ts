@@ -29,6 +29,7 @@ import type {
   LiveGameData,
   LivePlayer,
   LiveTrackerContext,
+  LobbyScoutEntry,
   MatchupLevelPlan,
   ObjectiveTimerEntry,
   PlaystyleStance,
@@ -2326,6 +2327,45 @@ export function computeMatchupLevelPlan(
   };
 }
 
+export function computeLobbyScouting(
+  liveData: LiveGameData,
+  me: LivePlayer,
+  patchService: PatchSyncService,
+): LobbyScoutEntry[] {
+  const enemies = liveData.allPlayers.filter((p) => p.team !== me.team);
+  return enemies.map((e) => {
+    const role = inferLivePlayerRole(e, patchService);
+    const champTags = patchService.getChampionTags(e.championName);
+    const tags: string[] = [];
+
+    if (e.scores.kills >= 4 && e.scores.kills >= e.scores.deaths + 2) {
+      tags.push(`🔥 Fed (${e.scores.kills}/${e.scores.deaths})`);
+    } else if (e.scores.deaths >= 4 && e.scores.kills <= 1) {
+      tags.push(`❄️ Atrás (${e.scores.kills}/${e.scores.deaths})`);
+    }
+    if (champTags.scaling === 'EARLY') tags.push('⚔️ Agresivo Early');
+    else if (champTags.scaling === 'LATE') tags.push('📈 Escala Late');
+    if (champTags.highHealing) tags.push('🩸 Curación Alta');
+    if (champTags.hasHardCC) tags.push('⛓️ CC Duro');
+    if (champTags.isTank) tags.push('🛡️ Tanque');
+
+    const threatLevel: LobbyScoutEntry['threatLevel'] =
+      e.scores.kills >= 4 && e.scores.kills >= e.scores.deaths + 2
+        ? 'HIGH'
+        : e.scores.kills >= 2 || champTags.hasHardCC
+          ? 'MEDIUM'
+          : 'LOW';
+
+    return {
+      championName: e.championName,
+      role,
+      iconUrl: patchService.getChampionIconUrl(e.championName),
+      threatLevel,
+      tags: tags.slice(0, 3),
+    };
+  });
+}
+
 export function buildGameMathSnapshot(
   liveData: LiveGameData,
   patchService: PatchSyncService,
@@ -2379,6 +2419,7 @@ export function buildGameMathSnapshot(
   });
   const { objectiveTimers, baronBuff, voiceAlert: objectiveVoiceAlert } = computeObjectiveTimers(liveData);
   const matchupPlan = computeMatchupLevelPlan(me, myRole, laneDeltas, patchService, opggBuild);
+  const lobbyScouting = computeLobbyScouting(liveData, me, patchService);
   const tacticalPlan = computeGlanceableTacticalPlan({
     me,
     myRole,
@@ -2436,6 +2477,7 @@ export function buildGameMathSnapshot(
     objectiveTimers,
     baronBuff,
     matchupPlan,
+    lobbyScouting,
     tacticalPlan,
     skillPlan,
     buildRoute,

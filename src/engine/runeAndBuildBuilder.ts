@@ -94,6 +94,10 @@ const SPELL_LABELS: Record<number, string> = {
 };
 
 export function recommendSummonerSpells(ctx: ChampSetupContext): RecommendedSummonerSpells {
+  // Situational Cleanse (1) override for ADC/MID vs heavy hard-CC compositions
+  if (ctx.enemyHeavyCc && (ctx.role === 'BOTTOM' || ctx.role === 'MIDDLE')) {
+    return { spell1Id: 4, spell2Id: 1, label: 'Destello (D) + Limpiar (F · vs CC)' };
+  }
   if (ctx.opggBuild?.summonerSpellIds) {
     const [s1, s2] = ctx.opggBuild.summonerSpellIds;
     // Keep Flash (4) on D by default
