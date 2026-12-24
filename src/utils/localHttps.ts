@@ -34,6 +34,9 @@ export function localHttpsRequest<T>(options: LocalHttpsOptions): Promise<T> {
     }
 
     const targetHost = options.hostname ?? config.lolHost;
+    if (!headers.Host && !headers.host && targetHost !== '127.0.0.1' && targetHost !== 'localhost') {
+      headers.Host = `127.0.0.1:${options.port}`;
+    }
 
     const req = https.request(
       {

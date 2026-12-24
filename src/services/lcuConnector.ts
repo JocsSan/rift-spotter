@@ -177,7 +177,10 @@ export class LcuConnectorService extends EventEmitter {
       port: config.lolLcuProxyPort > 0 ? config.lolLcuProxyPort : this.credentials.port,
       path,
       method,
-      headers: { Authorization: this.credentials.authHeader },
+      headers: {
+        Authorization: this.credentials.authHeader,
+        Host: `127.0.0.1:${this.credentials.port}`,
+      },
       body,
       timeoutMs: 1500,
     });
