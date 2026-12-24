@@ -91,18 +91,74 @@ function selectLatinoBrowserVoice() {
   return voices.find((v) => v.lang.toLowerCase().startsWith('es') && !v.lang.toLowerCase().startsWith('es-es')) || null;
 }
 
+/** Lucide icons are swapped in by lucide.createIcons(); call after any dynamic render. */
+function refreshIcons() {
+  try {
+    window.lucide?.createIcons();
+  } catch {
+    // icons are cosmetic
+  }
+}
+
+/** Champion square icon from Data Dragon (used where the server does not send an icon URL). */
+const CHAMP_ICON_ALIAS = {
+  "Vel'Koz": 'Velkoz',
+  "Kog'Maw": 'KogMaw',
+  "Cho'Gath": 'Chogath',
+  "Kha'Zix": 'Khazix',
+  "Rek'Sai": 'RekSai',
+  "Bel'Veth": 'Belveth',
+  Wukong: 'MonkeyKing',
+  'Nunu & Willump': 'Nunu',
+  'Renata Glasc': 'Renata',
+  'Dr. Mundo': 'DrMundo',
+  'Lee Sin': 'LeeSin',
+  'Master Yi': 'MasterYi',
+  'Miss Fortune': 'MissFortune',
+  'Tahm Kench': 'TahmKench',
+  'Twisted Fate': 'TwistedFate',
+  'Xin Zhao': 'XinZhao',
+  'Aurelion Sol': 'AurelionSol',
+  'Jarvan IV': 'JarvanIV',
+};
+function champIconUrl(name) {
+  if (!name) return '';
+  const patch = currentState?.patchVersion || '16.24.1';
+  const alias = CHAMP_ICON_ALIAS[name] || String(name).replace(/[^A-Za-z0-9]/g, '');
+  return `https://ddragon.leagueoflegends.com/cdn/${patch}/img/champion/${alias}.png`;
+}
+
+const ROLE_NAME = { TOP: 'Top', JUNGLE: 'Jungla', MIDDLE: 'Medio', BOTTOM: 'Tirador', UTILITY: 'Soporte' };
+
 function updateVoiceBtnUi() {
   const btn = el('voiceToggleBtn');
   if (!btn) return;
-  if (voiceEnabled) {
-    btn.textContent = '🔊';
-    btn.title = 'Voz: ON (toca para silenciar)';
-    btn.className = 'mp-icon-btn btn-voice-on';
-  } else {
-    btn.textContent = '🔇';
-    btn.title = 'Voz: OFF (toca para activar)';
-    btn.className = 'mp-icon-btn btn-voice-off';
-  }
+  btn.setAttribute('aria-pressed', String(voiceEnabled));
+  btn.className = `flex h-11 w-14 flex-col items-center justify-center rounded-md text-[11px] font-bold transition-colors duration-150 ease-out ${
+    voiceEnabled ? 'bg-acento text-fondo' : 'bg-panel text-suave'
+  }`;
+  btn.innerHTML = `<i data-lucide="${voiceEnabled ? 'volume-2' : 'volume-x'}" width="18" height="18" aria-hidden="true"></i>Voz ${voiceEnabled ? 'ON' : 'OFF'}`;
+  refreshIcons();
+}
+
+/** Show/hide a top-level screen without fighting Tailwind's display utilities. */
+function setVisible(node, visible) {
+  if (!node) return;
+  node.classList.remove('hidden');
+  node.style.display = visible ? 'flex' : 'none';
+}
+
+function setPhaseTabsActive(activePhase) {
+  document.querySelectorAll('[data-phase-tab]').forEach((btn) => {
+    const on = btn.dataset.phaseTab === activePhase;
+    btn.classList.toggle('border-acento', on);
+    btn.classList.toggle('text-texto', on);
+    btn.classList.toggle('border-transparent', !on);
+    btn.classList.toggle('text-suave', !on);
+    btn.classList.toggle('hover:text-texto', !on);
+    if (on) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
 }
 
 function updateVoiceCueBarUi() {
@@ -682,7 +738,13 @@ const ROLE_SPOKEN_LABELS = {
 function updateRoleOverrideUi(activeRole) {
   const effective = activeRole || 'AUTO';
   document.querySelectorAll('[data-role-override]').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-role-override') === effective);
+    const on = btn.getAttribute('data-role-override') === effective;
+    btn.classList.toggle('bg-texto', on);
+    btn.classList.toggle('text-fondo', on);
+    btn.classList.toggle('font-bold', on);
+    btn.classList.toggle('text-suave', !on);
+    btn.classList.toggle('hover:text-texto', !on);
+    btn.setAttribute('aria-checked', String(on));
   });
 }
 
@@ -947,7 +1009,8 @@ function renderClassicSkillMatrix(skillPlan) {
   if (!skillPlan) return;
   const spells = skillPlan.spells || [];
   const spellMap = Object.fromEntries(spells.map((s) => [s.key, s]));
-  const nextMeta = spellMap[skillPlan.recommendNowKey];
+  const key = skillPlan.recommendNowKey || 'Q';
+  const nextMeta = spellMap[key];
 
   const nextImg = el('nextSpellImg');
   if (nextMeta?.iconUrl) {
@@ -957,33 +1020,34 @@ function renderClassicSkillMatrix(skillPlan) {
     nextImg.classList.add('hidden');
   }
 
-  const titleEl = el('skillNowBanner');
-  titleEl.className = `skill-now-title ${skillPlan.unspentPoints > 0 ? 'upgrade-now' : ''}`;
-  titleEl.textContent = skillPlan.recommendNowText;
-
-  el('skillMaxSummary').textContent = `Max: ${skillPlan.maxOrder.join(' ▸ ')}`;
+  el('skillNowBanner').innerHTML =
+    skillPlan.unspentPoints > 0
+      ? `Sube tu <span class="text-acento">${key}</span> ahora`
+      : skillPlan.recommendNowText || `Próxima: ${key}`;
+  el('skillMaxSummary').textContent = `Max: ${(skillPlan.maxOrder || []).join(' ▸ ')}`;
   el('mistakeBadge').classList.toggle('hidden', !skillPlan.adaptedFromMistake);
 
   const plan18 = skillPlan.levels1to18 || [];
+  const cellClass = (step) => {
+    if (String(step.status).includes('DONE')) return 'bg-suave';
+    if (step.status === 'NEXT' || step.status === 'CURRENT') return 'bg-acento';
+    return 'border border-suave';
+  };
   el('classicSkillMatrix').innerHTML = ['Q', 'W', 'E', 'R']
     .map((k) => {
-      const sp = spellMap[k];
-      const iconHtml = sp?.iconUrl
-        ? `<img src="${sp.iconUrl}" alt="${k}" class="matrix-spell-img" />`
-        : `<span class="matrix-spell-img" style="display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;">${k}</span>`;
+      const name = spellMap[k]?.name || '';
       const cells = plan18
-        .map((step) => {
-          if (step.key !== k) return `<div class="matrix-cell off">${step.level}</div>`;
-          const text = step.status === 'MISTAKE_DONE' ? `${step.level}!` : `${step.level}`;
-          return `<div class="matrix-cell ${step.status}">${text}</div>`;
-        })
+        .map((step) =>
+          step.key !== k
+            ? '<span class="h-6 rounded-[3px] bg-panel"></span>'
+            : `<span class="h-6 rounded-[3px] ${cellClass(step)}" title="Nivel ${step.level}"></span>`,
+        )
         .join('');
       return `
-        <div class="matrix-row">
-          <div class="matrix-label">${iconHtml}<span class="matrix-spell-key">${k}</span></div>
-          ${cells}
-        </div>
-      `;
+        <div class="flex items-center gap-2">
+          <span class="w-[74px] shrink-0 text-[13px] text-suave"><b class="text-[15px] text-texto">${k}</b> ${name}</span>
+          <div class="grid flex-1 grid-cols-[repeat(18,minmax(0,1fr))] gap-0.5">${cells}</div>
+        </div>`;
     })
     .join('');
 }
@@ -1010,37 +1074,74 @@ function renderEmlColumn(containerId, items) {
 
 function renderBuyNowAndBuild(snapshot) {
   const gold = snapshot.currentGold;
-  const topTwo = (snapshot.candidateItems || []).slice(0, 2);
-  const affordCount = topTwo.filter((c) => c.canAffordNow).length;
-
-  el('liveGoldHint').textContent = affordCount > 0 ? '✅ TE ALCANZA YA' : `Tienes ${gold}g`;
-  el('liveGoldHint').style.color = affordCount > 0 ? 'var(--success)' : 'var(--muted)';
-
-  el('buyNowGrid').innerHTML = topTwo
-    .map((item) => {
-      const price = typeof item.remainingCost === 'number' ? item.remainingCost : item.goldTotal;
-      const costText = item.canAffordNow ? `${price}g` : `Faltan ${Math.max(0, price - gold)}g`;
-      return `
-        <div class="buy-card ${item.canAffordNow ? 'ready' : ''}">
-          <img src="${item.iconUrl}" alt="${item.name}" class="buy-card-img" />
-          <div class="buy-card-body">
-            <div class="buy-card-name">${item.name}</div>
-            <div class="buy-card-cost">${costText}</div>
-            <div class="buy-card-tag">${item.reasonTag}</div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
   const eml = snapshot.earlyMidLateBuild || { early: [], mid: [], late: [] };
-  const bNote = el('buildNote');
-  if (bNote) {
-    bNote.textContent = snapshot.dataSource ? `📊 ${snapshot.dataSource}` : '6 Ítems';
-  }
-  renderEmlColumn('colEarly', eml.early);
-  renderEmlColumn('colMid', eml.mid);
-  renderEmlColumn('colLate', eml.late);
+  const steps = [...(eml.early || []), ...(eml.mid || []), ...(eml.late || [])].slice(0, 5);
+
+  el('buildList').innerHTML =
+    steps
+      .map((it) => {
+        const owned = Boolean(it.owned);
+        const target = Boolean(it.isCurrentTarget) && !owned;
+        const rowCls = target ? '-mx-2 bg-panel p-2' : '';
+        const imgCls = !owned && !target ? 'opacity-60' : '';
+        const note = owned
+          ? 'Ya la tienes'
+          : target
+            ? it.dynamicTag || `Tu siguiente objeto · ${it.goldTotal} de oro`
+            : it.dynamicTag || `${it.goldTotal} de oro`;
+        return `
+          <li class="flex items-center gap-3 rounded-lg ${rowCls}">
+            <img src="${it.iconUrl || ''}" alt="" class="size-10 rounded-md ${imgCls}" />
+            <p class="flex-1 text-[15px] leading-tight font-semibold">${it.name}<span class="block pt-0.5 text-[13px] font-medium ${target ? 'text-oro' : 'text-suave'}">${note}</span></p>
+            ${owned ? '<i data-lucide="check" width="18" height="18" stroke-width="3" class="text-acento" aria-label="Listo"></i>' : ''}
+          </li>`;
+      })
+      .join('') || '<li class="text-sm text-suave">Sin ruta de build para tu rol aún.</li>';
+
+  const first = (snapshot.candidateItems || [])[0];
+  el('buyHint').innerHTML = `Con tus ${gold} de oro: <b class="font-semibold text-texto">${first ? first.name : 'espera tu próxima compra'}</b>.`;
+
+  // "Cómo vas": cuatro lecturas reales del motor
+  const ts = snapshot.towerState;
+  const diff = snapshot.teamGoldDiff ?? 0;
+  const csNow = Number(snapshot.csPerMin || 0);
+  const csTarget = Number(snapshot.csTargetPerMin || 0);
+  const indicators = [
+    {
+      nombre: 'Monstruos y súbditos',
+      valor: csNow.toFixed(1),
+      lectura: `Tu meta es ${csTarget.toFixed(1)}`,
+      ventaja: csNow >= csTarget,
+    },
+    {
+      nombre: 'Oro del equipo',
+      valor: `${diff >= 0 ? '+' : ''}${diff}`,
+      lectura: diff >= 0 ? 'Vas por delante en objetos' : 'Vas por detrás en objetos',
+      ventaja: diff >= 0,
+    },
+    {
+      nombre: 'Tus peleas',
+      valor: `${snapshot.myKills} / ${snapshot.myDeaths} / ${snapshot.myAssists}`,
+      lectura: snapshot.myDeaths <= 3 ? 'Buen balance: mueres poco' : 'Mueres bastante, cuidado',
+      ventaja: snapshot.myDeaths <= 3,
+    },
+    {
+      nombre: 'Torres',
+      valor: ts ? `${ts.allyTowersStanding} · ${ts.enemyTowersStanding}` : '—',
+      lectura: ts ? 'Tuyas · Rivales' : 'Sin datos',
+      ventaja: Boolean(ts && ts.allyTowersStanding >= ts.enemyTowersStanding),
+    },
+  ];
+  el('indicatorsList').innerHTML = indicators
+    .map(
+      (x) => `
+      <div>
+        <dt class="text-[13px] text-suave">${x.nombre}</dt>
+        <dd class="font-num text-[26px] leading-tight font-bold">${x.valor}</dd>
+        <dd class="text-[13px] leading-tight ${x.ventaja ? 'text-acento' : 'text-oro'}">${x.lectura}</dd>
+      </div>`,
+    )
+    .join('');
 }
 
 function renderAdvice(advice, shouldSpeak = false) {
@@ -1260,98 +1361,93 @@ let macroCoachData = null;
 let poolAnalysisData = null;
 
 function renderMacroCoachCard(report) {
-  const card = el('macroCoachCard');
-  if (!card) return;
-  if (!report || (!report.hasData && !report.lastMatch)) {
-    card.classList.add('hidden');
+  const lm = report?.lastMatch;
+  const m = report?.metrics;
+  const hasAny = Boolean(report && (report.hasData || lm));
+  const titleEl = el('postResult');
+  const subEl = el('postSub');
+  const img = el('postChampImg');
+  const champ = lm?.championName || currentState?.mathSnapshot?.myChampion || '';
+  if (champ) {
+    img.src = champIconUrl(champ);
+    img.classList.remove('hidden');
+  } else {
+    img.classList.add('hidden');
+  }
+
+  if (!hasAny) {
+    titleEl.textContent = 'Sin partidas aún';
+    titleEl.className = 'font-num text-[38px] leading-none font-bold text-acento';
+    subEl.textContent = 'Juega una partida para ver tu resumen';
+    el('postGoodTitle').textContent = '—';
+    el('postGoodText').textContent = '';
+    el('postMendTitle').textContent = '—';
+    el('postMendText').textContent = '';
+    el('postNumbers').innerHTML = '';
+    el('postGoal').textContent = 'Conecta tu cliente de LoL para cargar tu historial';
     return;
   }
-  card.classList.remove('hidden');
 
-  const lm = report.lastMatch;
-  const m = report.metrics;
-  const topStrength = (report.strengths || [])[0];
-  const topImprove = (report.improvements || [])[0];
-  const nextGoal = topImprove
-    ? topImprove.title
-    : lm?.takeaways?.[0] || 'Mantén tu control de visión y ritmo de farmeo';
+  const strength = (report.strengths || [])[0];
+  const improve = (report.improvements || [])[0];
+  const gano = lm ? Boolean(lm.win) : true;
+  titleEl.textContent = lm ? (gano ? 'Victoria' : 'Derrota') : 'Resumen de tu cuenta';
+  titleEl.className = `font-num text-[38px] leading-none font-bold ${lm && !gano ? 'text-peligro' : 'text-acento'}`;
+  subEl.textContent = lm
+    ? `${lm.championName} · ${lm.durationMin} minutos`
+    : m
+      ? `Últimas ${m.totalGames} partidas`
+      : 'Historial LCU';
 
-  const headerHtml = lm
-    ? `
-      <div class="pg-hero">
-        <div class="pg-result ${lm.win ? 'win' : 'loss'}">${lm.win ? 'Victoria' : 'Derrota'}</div>
-        <div class="pg-sub">${lm.championName} · ${lm.durationMin} minutos</div>
-      </div>
-    `
-    : `<div class="pg-hero"><div class="pg-result win">Resumen de tu cuenta</div><div class="pg-sub">${m ? `Últimas ${m.totalGames} partidas` : 'Historial LCU'}</div></div>`;
+  el('postGoodTitle').textContent = strength?.title || 'Sin fortalezas claras aún';
+  el('postGoodText').textContent = strength?.detail || '';
+  el('postMendTitle').textContent = improve?.title || 'Sin puntos débiles claros';
+  el('postMendText').textContent = improve?.detail || '';
+  el('postGoal').textContent = improve?.title || lm?.takeaways?.[0] || 'Mantén tu control de visión y ritmo de farmeo';
 
-  const goodHtml = topStrength
-    ? `
-      <div class="pg-callout">
-        <div class="pg-kicker mint">Lo que hiciste bien</div>
-        <div class="pg-callout-title">${topStrength.title}</div>
-        <div class="pg-callout-desc">${topStrength.detail}</div>
-      </div>
-    `
-    : '';
-
-  const costHtml = topImprove
-    ? `
-      <div class="pg-callout">
-        <div class="pg-kicker gold">Lo que más te costó</div>
-        <div class="pg-callout-title">${topImprove.title}</div>
-        <div class="pg-callout-desc">${topImprove.detail}</div>
-      </div>
-    `
-    : '';
-
-  const rowsHtml = `
-    <div class="pg-numbers">
-      <div class="pg-numbers-head">Tus números</div>
-      ${
-        lm
-          ? `
-        <div class="pg-num-row">
-          <div><div class="pg-row-title">Tus peleas</div><div class="pg-row-sub">Bajas, muertes y ayudas</div></div>
-          <div class="pg-row-right"><div class="pg-row-val">${lm.kills} / ${lm.deaths} / ${lm.assists}</div><div class="pg-row-cmp ${lm.deaths <= (m?.avgDeaths ?? 6) ? 'mint' : 'gold'}">Promedio muertes: ${m?.avgDeaths ?? lm.deaths}</div></div>
-        </div>
-        <div class="pg-num-row">
-          <div><div class="pg-row-title">Monstruos y súbditos</div><div class="pg-row-sub">Eliminados por minuto</div></div>
-          <div class="pg-row-right"><div class="pg-row-val">${lm.csPerMin}</div><div class="pg-row-cmp ${lm.csPerMin >= (m?.avgCsPerMin ?? 5) ? 'mint' : 'gold'}">Sueles hacer ${m?.avgCsPerMin ?? lm.csPerMin}</div></div>
-        </div>
-        <div class="pg-num-row">
-          <div><div class="pg-row-title">Visión del mapa</div><div class="pg-row-sub">Puntuación por minuto</div></div>
-          <div class="pg-row-right"><div class="pg-row-val">${lm.visionPerMin}</div><div class="pg-row-cmp ${lm.visionPerMin >= (m?.avgVisionPerMin ?? 0.8) ? 'mint' : 'gold'}">Sueles hacer ${m?.avgVisionPerMin ?? lm.visionPerMin}</div></div>
-        </div>
-      `
-          : ''
-      }
-      ${
-        m
-          ? `
-        <div class="pg-num-row">
-          <div><div class="pg-row-title">Victorias recientes</div><div class="pg-row-sub">Últimas ${m.totalGames} partidas jugadas</div></div>
-          <div class="pg-row-right"><div class="pg-row-val">${m.overallWinratePct}%</div><div class="pg-row-cmp ${m.overallWinratePct >= 50 ? 'mint' : 'gold'}">Daño a torres: ${m.avgTurretDamage}</div></div>
-        </div>
-      `
-          : ''
-      }
-    </div>
-  `;
-
-  card.innerHTML = `
-    ${headerHtml}
-    ${goodHtml}
-    ${costHtml}
-    ${rowsHtml}
-    <div class="pg-goal-box">
-      <span class="pg-goal-icon">🎯</span>
-      <div>
-        <div class="pg-goal-lbl">Tu meta para la próxima</div>
-        <div class="pg-goal-txt">${nextGoal}</div>
-      </div>
-    </div>
-  `;
+  const rows = [];
+  if (lm) {
+    rows.push({
+      nombre: 'Tus peleas',
+      detalle: 'Bajas, muertes y ayudas',
+      valor: `${lm.kills} / ${lm.deaths} / ${lm.assists}`,
+      comparado: m ? `Promedio muertes: ${m.avgDeaths}` : '',
+      ventaja: !m || lm.deaths <= m.avgDeaths,
+    });
+    rows.push({
+      nombre: 'Monstruos y súbditos',
+      detalle: 'Eliminados por minuto',
+      valor: `${lm.csPerMin}`,
+      comparado: m ? `Sueles hacer ${m.avgCsPerMin}` : '',
+      ventaja: !m || lm.csPerMin >= m.avgCsPerMin,
+    });
+    rows.push({
+      nombre: 'Visión del mapa',
+      detalle: 'Puntuación por minuto',
+      valor: `${lm.visionPerMin}`,
+      comparado: m ? `Sueles hacer ${m.avgVisionPerMin}` : '',
+      ventaja: !m || lm.visionPerMin >= m.avgVisionPerMin,
+    });
+  }
+  if (m) {
+    rows.push({
+      nombre: 'Victorias recientes',
+      detalle: `Últimas ${m.totalGames} partidas jugadas`,
+      valor: `${m.overallWinratePct}%`,
+      comparado: `Daño a torres: ${m.avgTurretDamage}`,
+      ventaja: m.overallWinratePct >= 50,
+    });
+  }
+  el('postNumbers').innerHTML = rows
+    .map(
+      (d) => `
+      <div class="flex items-center justify-between gap-4 py-2.5">
+        <dt class="text-[15px] leading-tight font-semibold">${d.nombre}<span class="block pt-0.5 text-[13px] font-normal text-suave">${d.detalle}</span></dt>
+        <dd class="text-right font-num text-2xl leading-none font-bold whitespace-nowrap">${d.valor}<span class="block pt-1 font-sans text-[13px] font-medium ${d.ventaja ? 'text-acento' : 'text-oro'}">${d.comparado}</span></dd>
+      </div>`,
+    )
+    .join('');
+  refreshIcons();
 }
 
 function renderPoolGapCard(data) {
@@ -1459,8 +1555,14 @@ function setCockpitTab(tab) {
     panel.classList.toggle('hidden', panel.getAttribute('data-cockpit-panel') !== tab);
   });
   document.querySelectorAll('[data-cockpit-tab]').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-cockpit-tab') === tab);
+    const on = btn.getAttribute('data-cockpit-tab') === tab;
+    btn.classList.toggle('text-acento', on);
+    btn.classList.toggle('text-suave', !on);
+    btn.classList.toggle('hover:text-texto', !on);
+    if (on) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
+  refreshIcons();
 }
 
 document.querySelectorAll('[data-cockpit-tab]').forEach((btn) => {
@@ -1483,210 +1585,177 @@ function renderCockpitAhora(m) {
     reason: 'Controla tu línea y acompaña al equipo en peleas favorables.',
   };
 
-  // 1. Stance segmented bar + headline
-  const pillsWrap = el('cockpitStancePills');
-  if (pillsWrap) {
-    pillsWrap.querySelectorAll('[data-stance]').forEach((p) => {
-      const mKey = p.getAttribute('data-stance');
-      p.classList.toggle('active', mKey === stance.mode);
-      p.classList.toggle('aggressive', mKey === 'AGGRESSIVE' && stance.mode === 'AGGRESSIVE');
-      p.classList.toggle('passive', mKey === 'PASSIVE' && stance.mode === 'PASSIVE');
-    });
-  }
-  const hEl = el('cockpitStanceHeadline');
-  const rEl = el('cockpitStanceReason');
-  if (hEl) hEl.textContent = stance.headline || 'Sigue tu plan táctico';
-  if (rEl) rEl.textContent = stance.reason || '';
+  // 1. Postura (segmentado, mismos tonos que Magic Patterns)
+  const stanceTone = { AGGRESSIVE: 'bg-acento text-fondo', BALANCED: 'bg-texto text-fondo', PASSIVE: 'bg-peligro text-fondo' };
+  el('cockpitStancePills')?.querySelectorAll('[data-stance]').forEach((p) => {
+    const key = p.getAttribute('data-stance');
+    const on = key === stance.mode;
+    p.className = `h-9 rounded-md text-[15px] font-bold transition-colors duration-150 ease-out ${on ? stanceTone[key] : 'text-suave hover:text-texto'}`;
+    p.setAttribute('aria-checked', String(on));
+  });
+  el('cockpitStanceHeadline').textContent = stance.headline || 'Sigue tu plan táctico';
+  el('cockpitStanceReason').textContent = stance.reason || '';
 
-  // 2. Jungle Circular Stepper OR Laner Quick Combos/Status
+  // 2. Ruta: escalón de campamentos (jungla) o combos (línea)
   const routeBlock = el('cockpitRouteBlock');
-  if (routeBlock) {
-    if (tp?.visualRouteType === 'camps' && Array.isArray(tp.camps) && tp.camps.length > 0) {
-      const nextCamp = tp.camps.find((c) => c.status === 'NEXT') || tp.camps.find((c) => c.status !== 'DONE');
-      const nextDir = tp.jungleDirection === 'TOP_TO_BOT' ? 'BOT_TO_TOP' : 'TOP_TO_BOT';
-      const titleHtml = nextCamp
-        ? `Ve a <span class="cockpit-mint">${nextCamp.name}</span>`
-        : `Ruta completa · <span class="cockpit-mint">${tp.campsEnd?.label || 'Objetivo / Gank'}</span>`;
-
-      const nodesHtml = tp.camps
-        .map((c, idx) => {
-          const isDone = c.status === 'DONE';
-          const isNext = c.status === 'NEXT';
-          const stateCls = isNext ? 'next' : isDone ? 'done' : 'pending';
-          const inner = isDone ? '✓' : String(idx + 1);
-          return `
-            <div class="cockpit-node ${stateCls}">
-              ${idx > 0 ? `<span class="cockpit-node-line ${isDone || isNext ? 'active' : ''}"></span>` : ''}
-              <span class="cockpit-node-circle">${inner}</span>
-              <span class="cockpit-node-name">${c.name}</span>
+  if (tp?.visualRouteType === 'camps' && Array.isArray(tp.camps) && tp.camps.length > 0) {
+    const nextCamp = tp.camps.find((c) => c.status === 'NEXT') || tp.camps.find((c) => c.status !== 'DONE');
+    const nextDir = tp.jungleDirection === 'TOP_TO_BOT' ? 'BOT_TO_TOP' : 'TOP_TO_BOT';
+    const title = nextCamp
+      ? `Ve a <span class="text-acento">${nextCamp.name}</span>`
+      : `Ruta completa · <span class="text-acento">${tp.campsEnd?.label || 'Objetivo / Gank'}</span>`;
+    const nodes = tp.camps
+      .map((c, idx) => {
+        const isDone = c.status === 'DONE';
+        const isNext = c.status === 'NEXT';
+        const lit = isDone || isNext;
+        const circle = isDone
+          ? 'border-acento bg-fondo text-acento'
+          : isNext
+            ? 'border-acento bg-acento text-fondo'
+            : 'border-linea bg-fondo text-suave';
+        const label = isNext ? 'font-bold text-texto' : 'font-medium text-suave';
+        const inner = isDone
+          ? '<i data-lucide="check" width="19" height="19" stroke-width="3" aria-hidden="true"></i>'
+          : `<span class="font-num text-xl font-bold">${idx + 1}</span>`;
+        return `
+          <li class="relative flex-1">
+            ${idx > 0 ? `<span class="absolute top-5 right-1/2 h-0.5 w-full ${lit ? 'bg-acento' : 'bg-linea'}"></span>` : ''}
+            <div class="relative flex w-full flex-col items-center gap-1">
+              <span class="grid size-10 place-items-center rounded-full border-2 ${circle}">${inner}</span>
+              <span class="text-[13px] ${label}">${c.name}</span>
             </div>
-          `;
-        })
-        .join('');
-
-      routeBlock.innerHTML = `
-        <div class="cockpit-row-head">
-          <h3 class="cockpit-block-title">${titleHtml}</h3>
-          <button type="button" class="cockpit-action-pill" data-jungle-dir="${nextDir}">⇄ Invertir ruta</button>
-        </div>
-        <div class="cockpit-stepper">${nodesHtml}</div>
-      `;
-    } else if (tp?.combos && tp.combos.length > 0) {
-      const topCombos = tp.combos.slice(0, 2);
-      routeBlock.innerHTML = `
-        <div class="cockpit-row-head">
-          <h3 class="cockpit-block-title">${tp.visualRouteTitle || 'Combos y línea'}</h3>
-        </div>
-        <div class="cockpit-combo-list">
-          ${topCombos
-            .map(
-              (cb) => `
-              <div class="cockpit-combo-row">
-                <span class="cockpit-combo-trig">${cb.triggerIcon || '⚡'} ${cb.trigger}</span>
-                <span class="cockpit-combo-act"><strong>[${cb.actionSpellKey}]</strong> ${cb.actionText}</span>
-              </div>
-            `,
-            )
-            .join('')}
-        </div>
-      `;
-    } else {
-      routeBlock.innerHTML = `
-        <div class="cockpit-row-head">
-          <h3 class="cockpit-block-title">${tp?.goalBanner?.leftText || 'Mantén presión en tu línea'}</h3>
-          <span class="cockpit-pill-badge">${tp?.goalBanner?.rightBadge || ''}</span>
-        </div>
-      `;
-    }
+          </li>`;
+      })
+      .join('');
+    routeBlock.innerHTML = `
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-[17px] font-bold">${title}</h2>
+        <button type="button" data-jungle-dir="${nextDir}" class="flex h-8 items-center gap-1.5 rounded-md bg-panel px-3 text-[13px] font-semibold hover:bg-linea"><i data-lucide="arrow-down-up" width="15" height="15" class="rotate-90" aria-hidden="true"></i>Invertir ruta</button>
+      </div>
+      <ol class="mt-2.5 flex">${nodes}</ol>`;
+  } else if (tp?.combos && tp.combos.length > 0) {
+    const rows = tp.combos
+      .slice(0, 2)
+      .map(
+        (cb) => `
+          <li class="flex items-start gap-3 py-2">
+            <span class="w-[110px] shrink-0 text-[13px] font-semibold text-suave">${cb.triggerIcon || '⚡'} ${cb.trigger}</span>
+            <span class="flex-1 text-[15px] leading-snug"><b class="text-acento">[${cb.actionSpellKey}]</b> ${cb.actionText}</span>
+          </li>`,
+      )
+      .join('');
+    routeBlock.innerHTML = `
+      <h2 class="text-[17px] font-bold">${tp.visualRouteTitle || 'Combos y línea'}</h2>
+      <ul class="mt-2 divide-y divide-linea">${rows}</ul>`;
+  } else {
+    routeBlock.innerHTML = `
+      <h2 class="text-[17px] font-bold">${tp?.goalBanner?.leftText || 'Mantén presión en tu línea'}</h2>
+      ${tp?.goalBanner?.rightBadge ? `<p class="mt-1 text-[13px] text-suave">${tp.goalBanner.rightBadge}</p>` : ''}`;
   }
 
-  // 3. Buy Now Section (2 clean items + warm amber status CTA)
-  const buyBlock = el('cockpitBuyBlock');
-  if (buyBlock) {
-    const items = (m.candidateItems || []).slice(0, 2);
-    const isStarter = items[0]?.reasonTag?.includes('Inicial');
-    const primary = items[0];
-    const missing = primary ? Math.max(0, primary.remainingCost - m.currentGold) : 0;
-    const ctaText = !primary
-      ? `${m.currentGold} de oro acumulados`
-      : primary.canAffordNow
-        ? `${isStarter ? 'Compra inicial lista' : 'Listo para comprar'} · ${m.currentGold} de oro`
-        : `Te faltan ${missing} de oro para ${primary.name}`;
-    const ctaCls = primary?.canAffordNow ? 'ready' : 'waiting';
-
-    buyBlock.innerHTML = `
-      <div class="cockpit-row-head">
-        <h3 class="cockpit-block-title">Compra ahora</h3>
-        <span class="cockpit-mode-tag">${isStarter ? 'Compra inicial' : tp?.shouldBackNow ? 'Vuelta a base' : 'Próxima compra'}</span>
+  // 3. Compra ahora (dos objetos + CTA dorado)
+  const items = (m.candidateItems || []).slice(0, 2);
+  const primary = items[0];
+  const isStarter = Boolean(primary?.reasonTag?.includes('Inicial'));
+  const missing = primary ? Math.max(0, primary.remainingCost - m.currentGold) : 0;
+  const ctaText = !primary
+    ? `${m.currentGold} de oro acumulados`
+    : primary.canAffordNow
+      ? `${isStarter ? 'Compra inicial lista' : 'Listo para comprar'} · ${m.currentGold} de oro`
+      : `Te faltan ${missing} de oro para ${primary.name}`;
+  el('cockpitBuyBlock').innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-[17px] font-bold">Compra ahora</h2>
+      <div class="flex text-[13px] font-semibold">
+        <span class="h-8 rounded-md px-2.5 leading-8 ${isStarter ? 'bg-panel text-texto' : 'text-suave'}">Compra inicial</span>
+        <span class="h-8 rounded-md px-2.5 leading-8 ${isStarter ? 'text-suave' : 'bg-panel text-texto'}">Vuelta a base</span>
       </div>
-      <div class="cockpit-buy-grid">
-        ${
-          items.length > 0
-            ? items
-                .map(
-                  (it) => `
-              <div class="cockpit-buy-item">
-                <img src="${it.iconUrl || ''}" alt="${it.name}" class="cockpit-item-img" />
-                <div class="cockpit-buy-copy">
-                  <div class="cockpit-item-name">${it.name}</div>
-                  <div class="cockpit-item-price">${it.remainingCost} <small>oro</small></div>
-                </div>
-              </div>
-            `,
-                )
-                .join('')
-            : '<div class="cockpit-subtext">Sin compras pendientes por ahora.</div>'
-        }
-      </div>
-      <div class="cockpit-buy-cta ${ctaCls}">${ctaText}</div>
-    `;
-  }
+    </div>
+    <ul class="mt-1.5 grid grid-cols-2 gap-3">
+      ${
+        items.length > 0
+          ? items
+              .map(
+                (it) => `
+          <li class="flex items-center gap-2.5">
+            <img src="${it.iconUrl || ''}" alt="" class="size-11 rounded-md" />
+            <p class="min-w-0 text-[15px] leading-tight font-semibold">${it.name}<span class="block font-num text-lg leading-tight font-bold text-oro">${it.remainingCost}</span></p>
+          </li>`,
+              )
+              .join('')
+          : '<li class="col-span-2 text-sm text-suave">Sin compras pendientes por ahora.</li>'
+      }
+    </ul>
+    <div class="mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-oro text-[15px] font-bold text-fondo">${ctaText}</div>`;
 
-  // 4. 4-Column Objective Timers Row (Dragón, Heraldo/Larvas, Barón, Buff Barón)
-  const objGrid = el('cockpitObjGrid');
-  if (objGrid) {
-    const list = m.objectiveTimers || [];
-    const dragon = list.find((t) => t.id === 'dragon');
-    const herald = list.find((t) => t.id === 'herald' || t.id === 'voidgrubs');
-    const baron = list.find((t) => t.id === 'baron');
-    const buff = m.baronBuff?.active
-      ? {
-          val: `${Math.floor(m.baronBuff.remainingSec / 60)}:${String(m.baronBuff.remainingSec % 60).padStart(2, '0')}`,
-          cls: 'mint',
-        }
-      : { val: 'Nadie', cls: 'muted' };
-
-    const cell = (label, entry, fallbackVal) => {
-      const val = entry ? entry.formattedTime : fallbackVal;
-      const cls = !entry
-        ? 'muted'
-        : entry.status === 'UP' || entry.status === 'ACTIVE_BUFF'
-          ? 'mint'
-          : entry.status === 'SPAWNING_SOON'
-            ? 'gold'
-            : '';
-      return `
-        <div class="cockpit-obj-cell">
-          <span class="cockpit-obj-lbl">${label}</span>
-          <span class="cockpit-obj-val ${cls}">${val}</span>
-        </div>
-      `;
-    };
-
-    const baronFallback = m.gameTimeSec < 1200
+  // 4. Objetivos (Dragón · Heraldo · Barón · Buff)
+  const list = m.objectiveTimers || [];
+  const dragon = list.find((t) => t.id === 'dragon');
+  const herald = list.find((t) => t.id === 'herald' || t.id === 'voidgrubs');
+  const baron = list.find((t) => t.id === 'baron');
+  const buff = m.baronBuff?.active
+    ? {
+        val: `${Math.floor(m.baronBuff.remainingSec / 60)}:${String(m.baronBuff.remainingSec % 60).padStart(2, '0')}`,
+        cls: 'text-acento',
+      }
+    : { val: 'Nadie', cls: 'text-suave' };
+  const entryTone = (entry) =>
+    !entry
+      ? 'text-suave'
+      : entry.status === 'UP' || entry.status === 'ACTIVE_BUFF'
+        ? 'text-acento'
+        : entry.status === 'SPAWNING_SOON'
+          ? 'text-oro'
+          : '';
+  const cell = (label, entry, fallbackVal) => `
+    <div class="px-2 text-left first:pl-0">
+      <span class="block text-[13px] font-medium whitespace-nowrap text-suave">${label}</span>
+      <span class="block font-num text-2xl leading-tight font-bold whitespace-nowrap tabular-nums ${entryTone(entry)}">${entry ? entry.formattedTime : fallbackVal}</span>
+    </div>`;
+  const baronFallback =
+    m.gameTimeSec < 1200
       ? `${Math.floor((1200 - m.gameTimeSec) / 60)}:${String((1200 - m.gameTimeSec) % 60).padStart(2, '0')}`
       : 'VIVO';
+  el('cockpitObjGrid').innerHTML = [
+    cell('Dragón', dragon, '5:00'),
+    cell(herald?.label || 'Heraldo', herald, m.gameTimeSec >= 1200 ? '—' : '14:00'),
+    cell('Barón', baron, baronFallback),
+    `<div class="pl-2"><span class="block text-[13px] font-medium whitespace-nowrap text-suave">Buff Barón</span><span class="block font-num text-2xl leading-tight font-bold tabular-nums ${buff.cls}">${buff.val}</span></div>`,
+  ].join('');
 
-    objGrid.innerHTML = [
-      cell('Dragón', dragon, '5:00'),
-      cell(herald?.label || 'Heraldo', herald, m.gameTimeSec >= 1200 ? '—' : '14:00'),
-      cell('Barón', baron, baronFallback),
-      `<div class="cockpit-obj-cell"><span class="cockpit-obj-lbl">Buff Barón</span><span class="cockpit-obj-val ${buff.cls}">${buff.val}</span></div>`,
-    ].join('');
-
-    const extras = list.filter((t) => t.id.startsWith('inhib_') || t.id.startsWith('nexus_'));
-    const extraEl = el('objectiveTimersStrip');
-    if (extraEl) {
-      if (extras.length > 0) {
-        extraEl.classList.remove('hidden');
-        extraEl.innerHTML = extras
-          .map(
-            (tm) => `<span class="obj-timer-pill ${tm.tone || 'ok'}">${tm.icon} ${tm.label}: <strong>${tm.formattedTime}</strong></span>`,
-          )
-          .join('');
-      } else {
-        extraEl.classList.add('hidden');
-      }
+  const extras = list.filter((t) => t.id.startsWith('inhib_') || t.id.startsWith('nexus_'));
+  const extraEl = el('objectiveTimersStrip');
+  if (extraEl) {
+    if (extras.length > 0) {
+      extraEl.style.display = 'flex';
+      extraEl.innerHTML = extras
+        .map((tm) => `<span class="obj-timer-pill ${tm.tone || 'ok'}">${tm.icon} ${tm.label}: <strong>${tm.formattedTime}</strong></span>`)
+        .join('');
+    } else {
+      extraEl.style.display = 'none';
+      extraEl.innerHTML = '';
     }
   }
 
-  // 5. Next Skill Tap Row
+  // 5. Siguiente habilidad
   const sp = m.skillPlan;
   if (sp) {
-    const titleEl = el('cockpitNextSkillTitle');
-    const subEl = el('cockpitNextSkillSub');
-    const imgEl = el('cockpitNextSpellImg');
     const key = sp.recommendNowKey || 'Q';
     const spellMeta = (sp.spells || []).find((s) => s.key === key);
-
-    if (titleEl) {
-      titleEl.innerHTML =
-        sp.unspentPoints > 0
-          ? `Sube tu <span class="cockpit-mint">${key}</span> ahora`
-          : `Próxima habilidad: <span class="cockpit-mint">${key}</span> (Nv ${sp.recommendNowLevel})`;
-    }
-    if (subEl) {
-      subEl.textContent = sp.recommendNowAbilityName
-        ? `${sp.recommendNowAbilityName} · Orden: ${sp.summaryLabel}`
-        : `Orden: ${sp.summaryLabel}`;
-    }
-    if (imgEl) {
-      if (spellMeta?.iconUrl) {
-        imgEl.src = spellMeta.iconUrl;
-        imgEl.classList.remove('hidden');
-      } else {
-        imgEl.classList.add('hidden');
-      }
+    el('cockpitNextSkillTitle').innerHTML =
+      sp.unspentPoints > 0
+        ? `Sube tu <span class="text-acento">${key}</span> ahora`
+        : `Próxima habilidad: <span class="text-acento">${key}</span> (Nv ${sp.recommendNowLevel})`;
+    el('cockpitNextSkillSub').textContent = sp.recommendNowAbilityName
+      ? `${sp.recommendNowAbilityName} · Orden: ${sp.summaryLabel}`
+      : `Orden: ${sp.summaryLabel}`;
+    const imgEl = el('cockpitNextSpellImg');
+    if (spellMeta?.iconUrl) {
+      imgEl.src = spellMeta.iconUrl;
+      imgEl.classList.remove('hidden');
+    } else {
+      imgEl.classList.add('hidden');
     }
   }
 }
@@ -1742,15 +1811,11 @@ function renderState(state) {
   const isChampSelect = state.mode === 'CHAMP_SELECT' || state.mode === 'DEMO_CHAMP_SELECT';
   const isInGame = state.mode === 'IN_GAME' || state.mode === 'DEMO_IN_GAME';
 
-  el('idleView').classList.toggle('hidden', isChampSelect || isInGame);
-  el('champSelectView').classList.toggle('hidden', !isChampSelect);
-  el('inGameView').classList.toggle('hidden', !isInGame);
+  setVisible(el('idleView'), !isChampSelect && !isInGame);
+  setVisible(el('champSelectView'), isChampSelect);
+  setVisible(el('inGameView'), isInGame);
   el('laneRadarCard').classList.toggle('hidden', !isInGame);
-
-  const activePhase = isInGame ? 'in_game' : isChampSelect ? 'champ_select' : 'post_game';
-  document.querySelectorAll('#mpPhaseTabs .mp-phase-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.phaseTab === activePhase);
-  });
+  setPhaseTabsActive(isInGame ? 'in_game' : isChampSelect ? 'champ_select' : 'post_game');
 
   if (!isChampSelect && !isInGame) {
     const badges = el('idleBadges');
@@ -1768,6 +1833,7 @@ function renderState(state) {
       span.textContent = b.txt;
       badges.appendChild(span);
     }
+    renderMacroCoachCard(macroCoachData);
 
     if (!homeData || (state.summonerName && state.summonerName !== lastHomeSummoner)) {
       void loadHomeDashboard();
@@ -1779,7 +1845,7 @@ function renderState(state) {
   if (isChampSelect && state.champSelect) {
     const cs = state.champSelect;
     const rec = state.draftRecommendation;
-    el('csPhaseLabel').textContent = state.mode === 'DEMO_CHAMP_SELECT' ? 'SIMULACIÓN DE SELECCIÓN' : 'SELECCIÓN EN VIVO';
+    el('csPhaseLabel').textContent = state.mode === 'DEMO_CHAMP_SELECT' ? 'DEMO' : 'EN VIVO';
     const roleTag = cs.localAssignedPosition === 'UNKNOWN' ? 'AUTO' : cs.localAssignedPosition;
     const manualSuffix = state.manualRoleOverride && state.manualRoleOverride !== 'AUTO' ? ' (Manual)' : '';
     el('csRoleLabel').textContent = `ROL: ${roleTag}${manualSuffix}`;
@@ -1792,9 +1858,10 @@ function renderState(state) {
     } else {
       csImg.classList.add('hidden');
     }
-    el('csChampLabel').textContent = hasChamp
-      ? `${cs.localChampionName} · ${rec?.archetypeLabel || ''}`
-      : 'Selecciona tu campeón en LoL...';
+    const roleName = (ROLE_FRIENDLY[roleTag] || 'tu rol').toLowerCase();
+    el('csHeadline').textContent = hasChamp
+      ? `${cs.localChampionName}${rec?.archetypeLabel ? ` · ${rec.archetypeLabel}` : ''}`
+      : `Te toca elegir ${roleName}`;
 
     const csSkillEl = el('csSkillSummary');
     if (hasChamp && rec?.skillPlan) {
@@ -1829,15 +1896,57 @@ function renderState(state) {
       }.`;
     }
 
-    const alertBadges = (rec?.alerts || []).map(
-      (txt) =>
-        `<span class="badge ${txt.includes('⚠️') || txt.includes('🩸') ? 'badge-danger' : 'badge-cyan'}">${txt}</span>`,
-    );
-    if (rec?.teamScalingCurve?.label) {
-      alertBadges.push(`<span class="badge badge-gold">📈 ${rec.teamScalingCurve.label}</span>`);
-    }
-    el('csAlerts').innerHTML = alertBadges.join('');
+    // Consejos de equipo (Magic Patterns: pulgar verde / escudo rojo)
+    const advice = [...(rec?.alerts || [])];
+    if (rec?.teamScalingCurve?.label) advice.push(`📈 ${rec.teamScalingCurve.label}`);
+    el('csAlerts').innerHTML = advice
+      .map((txt) => {
+        const warn = txt.includes('⚠️') || txt.includes('🩸');
+        const clean = txt.replace(/\p{Extended_Pictographic}|\uFE0F/gu, '').trim();
+        return `
+          <p class="flex gap-2.5 text-[15px] leading-snug">
+            <i data-lucide="${warn ? 'shield-alert' : 'thumbs-up'}" width="18" height="18" class="mt-0.5 shrink-0 ${warn ? 'text-peligro' : 'text-acento'}" aria-hidden="true"></i>
+            <span>${clean}</span>
+          </p>`;
+      })
+      .join('');
 
+    // Equipos (retratos 5 × 2)
+    const teamList = (list, enemy) =>
+      (list || [])
+        .map((s) => {
+          const name = s.championName && s.championName !== 'Sin elegir' ? s.championName : '';
+          const me = Boolean(s.isLocalPlayer);
+          const outline = me ? 'outline-2 outline-offset-2 outline-acento' : '';
+          const img = name
+            ? `<img src="${champIconUrl(name)}" alt="${name}" class="mx-auto size-12 rounded-md ${outline}" onerror="this.style.visibility='hidden'" />`
+            : `<span class="mx-auto block size-12 rounded-md bg-panel ${outline}"></span>`;
+          const label = me ? 'Tú' : ROLE_NAME[s.assignedPosition] || '';
+          return `<li class="text-center">${img}<span class="mt-1.5 block text-[13px] ${me ? 'font-bold' : 'text-suave'}">${label}</span></li>`;
+        })
+        .join('');
+    el('csAllyList').innerHTML = teamList(cs.myTeam, false);
+    el('csEnemyList').innerHTML = teamList(cs.theirTeam, true);
+
+    // Opciones (la primera es la recomendada)
+    el('csSuggestions').innerHTML = (rec?.suggestedChampions || [])
+      .map((pick, idx) => {
+        const on = idx === 0;
+        return `
+          <div role="radio" aria-checked="${on}" class="flex w-full items-start gap-3 rounded-lg border-2 p-2.5 text-left ${on ? 'border-acento bg-panel' : 'border-linea'}">
+            <img src="${pick.iconUrl || champIconUrl(pick.name)}" alt="" class="size-12 rounded-md" />
+            <span class="min-w-0 flex-1">
+              <span class="flex flex-wrap items-baseline justify-between gap-x-2">
+                <b class="text-[17px] leading-tight">${pick.name}</b>
+                <span class="text-[13px] font-semibold ${on ? 'text-acento' : 'text-suave'}">${pick.categoryLabel || ''}</span>
+              </span>
+              <span class="mt-0.5 block text-sm leading-snug text-suave">${pick.shortWhy || pick.reason || ''}</span>
+            </span>
+          </div>`;
+      })
+      .join('');
+
+    // Bans y runas quedan en el desplegable de la parte inferior
     const bansCard = el('csBansCard');
     const bansList = el('csBansList');
     if (bansCard && bansList && rec?.recommendedBans && rec.recommendedBans.length > 0) {
@@ -1858,63 +1967,6 @@ function renderState(state) {
     } else if (bansCard) {
       bansCard.classList.add('hidden');
     }
-
-    el('csSuggestionsTitle').textContent = state.summonerName
-      ? `🎯 Opciones (${rec?.dataSource || 'Meta'} + ${state.summonerName})`
-      : `🎯 Picks Recomendados (${rec?.dataSource || '% Meta'})`;
-
-    el('csSuggestions').innerHTML = (rec?.suggestedChampions || [])
-      .map((pick) => {
-        const wrCls = pick.metaWinratePct >= 51 ? 'good' : pick.metaWinratePct < 50 ? 'bad' : '';
-        const synCls = pick.fitScorePct >= 75 ? 'cyan' : pick.fitScorePct < 60 ? 'bad' : '';
-        const masteryMatch = (pick.personalSummary || '').match(/Maestr[ií]a\s*(\d+)\s*\(([^)]+)\)/i);
-        const personalShort = masteryMatch
-          ? `M${masteryMatch[1]} · ${masteryMatch[2].replace(' pts', '')}`
-          : pick.personalSummary?.includes('Sin partidas')
-            ? 'Sin datos'
-            : 'Jugado';
-        const personalCls = masteryMatch && pick.category !== 'POOL_WARNING' ? 'good' : pick.category === 'POOL_WARNING' ? 'bad' : '';
-        const tagsHtml = (pick.tags || []).map((t) => `<span class="draft-tag-chip">${t}</span>`).join('');
-        const factorsHtml = (pick.factorBreakdown || [])
-          .map(
-            (f) =>
-              `<span class="draft-tag-chip">${f.deltaPct >= 0 ? '+' : ''}${f.deltaPct}% ${f.label}</span>`,
-          )
-          .join('');
-        const tierHtml = pick.tier ? `<span class="draft-tier-pill">${pick.tier}</span>` : '';
-        const winProbLabel = pick.estimatedWinProbPct ? `${pick.estimatedWinProbPct}%` : `${pick.fitScorePct}%`;
-        return `
-          <div class="draft-pick-card ${pick.category || 'PRIMARY'}">
-            <div class="draft-portrait-wrap">
-              <img src="${pick.iconUrl || ''}" alt="${pick.name}" class="draft-portrait-img" />
-              ${tierHtml}
-            </div>
-            <div class="draft-pick-body">
-              <div class="draft-top-row">
-                <span class="draft-champ-name">${pick.name}</span>
-                <span class="draft-cat-pill ${pick.category || ''}">${pick.categoryLabel || ''}</span>
-              </div>
-              <div class="draft-metrics">
-                <div class="draft-metric-box ${wrCls}" title="Win Rate global del campeón en este parche">
-                  <div class="draft-metric-lbl">WR Parche</div>
-                  <div class="draft-metric-val">${pick.metaWinratePct}%</div>
-                </div>
-                <div class="draft-metric-box ${synCls}" title="Probabilidad estimada de victoria combinando meta, composición y tu cuenta">
-                  <div class="draft-metric-lbl">${pick.estimatedWinProbPct ? 'Prob. Win' : 'Sinergia'}</div>
-                  <div class="draft-metric-val">${winProbLabel}</div>
-                </div>
-                <div class="draft-metric-box ${personalCls}" title="Tu Maestría (M) y puntos acumulados con este campeón">
-                  <div class="draft-metric-lbl">Tu Cuenta</div>
-                  <div class="draft-metric-val">${personalShort}</div>
-                </div>
-              </div>
-              ${tagsHtml || factorsHtml ? `<div class="draft-tags">${tagsHtml}${factorsHtml}</div>` : ''}
-              <div class="draft-why">${pick.shortWhy || pick.reason}</div>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
   }
 
   if (isInGame && state.mathSnapshot) {
@@ -1925,37 +1977,13 @@ function renderState(state) {
     el('heroTitle').textContent = m.myChampion;
     el('heroSub').textContent = `${ROLE_FRIENDLY[m.myRole] || m.myRole} · Nivel ${m.myLevel} · ${m.csPerMin} súbditos/m`;
     el('statGold').textContent = `${m.currentGold}`;
-    const minEl = el('statMinute');
-    if (minEl) minEl.textContent = m.gameTimeFormatted || '0:00';
+    el('statMinute').textContent = m.gameTimeFormatted || '0:00';
 
     renderCockpitAhora(m);
     renderVisualTempoCard(m);
     renderLobbyScoutingCard(m);
     renderGankRiskCard(m);
-    const matchupEl = el('matchupPlanCard');
-    if (matchupEl && m.matchupPlan) {
-      const mp = m.matchupPlan;
-      matchupEl.classList.remove('hidden');
-      matchupEl.innerHTML = `
-        <div class="matchup-head">
-          <div class="matchup-head-left">
-            <img src="${mp.enemyIconUrl || ''}" alt="${mp.enemyChampion}" class="matchup-enemy-img" />
-            <div>
-              <div class="matchup-title">⚔️ Plan vs ${mp.enemyChampion} (${mp.role})</div>
-              <span class="matchup-diff-pill ${mp.difficulty}">${mp.difficultyBadge}</span>
-            </div>
-          </div>
-        </div>
-        <div class="matchup-grid">
-          <div class="matchup-row"><strong>Nv 1–3:</strong> ${mp.lv1to3}</div>
-          <div class="matchup-row"><strong>Nv 6:</strong> ${mp.lv6Spike}</div>
-          <div class="matchup-row"><strong>1er Ítem:</strong> ${mp.firstItemSpike}</div>
-          <div class="matchup-row tip">${mp.keyThreatTip}</div>
-        </div>
-      `;
-    } else if (matchupEl) {
-      matchupEl.classList.add('hidden');
-    }
+    renderMatchupAndMinimap(m);
     renderDangerStrip(m);
     renderClassicSkillMatrix(m.skillPlan);
     renderBuyNowAndBuild(m);
@@ -1986,17 +2014,13 @@ function renderState(state) {
         const lKey = lane.role === 'TOP' || lane.role === 'MIDDLE' || lane.role === 'BOTTOM' ? lane.role : null;
         const laneT = lKey && ts?.byLane?.[lKey];
         const laneOpen = Boolean(
-          (laneT && (!laneT.allyT1Alive || !laneT.enemyT1Alive)) ||
-          ts?.mapPhase !== 'PLATES_EARLY' ||
-          m.gameTimeSec >= 840,
+          (laneT && (!laneT.allyT1Alive || !laneT.enemyT1Alive)) || ts?.mapPhase !== 'PLATES_EARLY' || m.gameTimeSec >= 840,
         );
         const towerStr = laneT
           ? `Tuya ${laneT.allyT1Alive ? '🏰' : '❌'} · Rival ${laneT.enemyT1Alive ? '🏰' : '❌'}`
           : `${lane.goldDiffItems >= 0 ? '+' : ''}${lane.goldDiffItems}g`;
         const tag =
-          lane.status === 'DANGER_1V2' && laneOpen
-            ? '🔴 MUY PELIGROSO'
-            : STATUS_BADGE_TEXT[lane.status] || lane.status;
+          lane.status === 'DANGER_1V2' && laneOpen ? '🔴 MUY PELIGROSO' : STATUS_BADGE_TEXT[lane.status] || lane.status;
         return `
           <div class="lane-row ${lane.status}">
             <span class="lane-role">${SHORT_ROLE[lane.role] || lane.role}</span>
@@ -2010,6 +2034,87 @@ function renderState(state) {
 
   reconcilePersistentOrders(state);
   renderAdvice(state.lastAdvice || null, false);
+  refreshIcons();
+}
+
+/** Mapa de la Grieta + rival y plan por nivel (pestaña Mapa y Rival). */
+const MINIMAP_CAMPS = {
+  sapo: [14.5, 43],
+  azul: [25.7, 46.7],
+  lobos: [25.6, 56.5],
+  picuchillos: [46.9, 63.6],
+  rojo: [52.3, 73],
+};
+const normKey = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z]/g, '');
+
+function renderMatchupAndMinimap(m) {
+  const mp = m.matchupPlan;
+  if (mp) {
+    el('matchupEnemyImg').src = champIconUrl(mp.enemyChampion);
+    el('matchupTitle').textContent = `Contra ${mp.enemyChampion}`;
+    el('matchupSub').textContent = `${mp.role} · ${mp.difficultyBadge}`;
+    el('matchupRows').innerHTML = [
+      { cuando: 'Nivel 1 a 3', texto: mp.lv1to3 },
+      { cuando: 'Nivel 6', texto: mp.lv6Spike },
+      { cuando: '1er objeto', texto: mp.firstItemSpike },
+      { cuando: 'Ojo', texto: mp.keyThreatTip, aviso: true },
+    ]
+      .map(
+        (r) => `
+        <li class="grid grid-cols-[84px_1fr] gap-3 py-2.5">
+          <span class="text-[13px] leading-snug font-semibold">${r.cuando}</span>
+          <p class="text-[15px] leading-snug ${r.aviso ? 'text-oro' : ''}">${r.texto || ''}</p>
+        </li>`,
+      )
+      .join('');
+  } else {
+    el('matchupEnemyImg').src = '';
+    el('matchupTitle').textContent = 'Sin rival directo';
+    el('matchupSub').textContent = '';
+    el('matchupRows').innerHTML = '';
+  }
+
+  const patch = currentState?.patchVersion || '16.24.1';
+  const camps = (m.tacticalPlan?.camps || [])
+    .map((c) => ({ ...c, key: normKey(c.name) }))
+    .filter((c) => MINIMAP_CAMPS[c.key]);
+  const linea = camps.map((c) => MINIMAP_CAMPS[c.key].join(',')).join(' ');
+  const dots = camps
+    .map((c) => {
+      const [cx, cy] = MINIMAP_CAMPS[c.key];
+      const ahora = c.status === 'NEXT';
+      const hecho = c.status === 'DONE';
+      return `<g>${
+        ahora ? `<circle cx="${cx}" cy="${cy}" r="6" fill="none" stroke="#6fe3c1" stroke-width="0.9" />` : ''
+      }<circle cx="${cx}" cy="${cy}" r="${ahora ? 4 : 2.6}" fill="${ahora ? '#6fe3c1' : hecho ? '#8a8f94' : '#fff'}" stroke="#000" stroke-width="0.8" /></g>`;
+    })
+    .join('');
+  const objectives = m.objectiveTimers || [];
+  const dragon = objectives.find((t) => t.id === 'dragon');
+  const baron = objectives.find((t) => t.id === 'baron');
+  const objSpots = [
+    { x: 66.6, y: 70, label: dragon ? `Dragón ${dragon.formattedTime}` : 'Dragón', vivo: !dragon || dragon.status === 'UP' },
+    { x: 33.8, y: 29.5, label: baron ? `Barón ${baron.formattedTime}` : 'Barón', vivo: !baron || baron.status === 'UP' },
+  ]
+    .map(
+      (o) =>
+        `<rect x="${o.x - 3}" y="${o.y - 3}" width="6" height="6" transform="rotate(45 ${o.x} ${o.y})" fill="${o.vivo ? '#6fe3c1' : '#000'}" stroke="${o.vivo ? '#000' : '#fff'}" stroke-width="0.8" /><text x="${o.x + 6}" y="${o.y + 1.7}" font-size="5" font-weight="700" fill="#fff" stroke="#000" stroke-width="1.2" paint-order="stroke">${o.label}</text>`,
+    )
+    .join('');
+  el('minimapBox').innerHTML = `
+    <img src="https://ddragon.leagueoflegends.com/cdn/${patch}/img/map/map11.png" alt="Mapa de la Grieta" class="h-full w-full object-cover opacity-60" />
+    <svg viewBox="0 0 100 100" class="absolute inset-0 h-full w-full" aria-hidden="true">
+      <polyline points="${linea}" fill="none" stroke="#fff" stroke-width="0.8" stroke-dasharray="2 1.6" />
+      ${dots}
+      ${objSpots}
+    </svg>`;
+  const next = camps.find((c) => c.status === 'NEXT');
+  el('minimapCaption').innerHTML = next ? `Sigue <b class="text-acento">${next.name}</b>.` : 'Ruta completa.';
 }
 
 async function triggerAdviceNow() {
@@ -2113,39 +2218,28 @@ function connectWebSocket() {
   };
 }
 
-const prepMatchBtn = el('prepMatchBtn');
-const homePrepDrawer = el('homePrepDrawer');
-if (prepMatchBtn && homePrepDrawer) {
-  prepMatchBtn.addEventListener('click', () => {
-    const isHidden = homePrepDrawer.classList.toggle('hidden');
-    prepMatchBtn.textContent = isHidden ? 'Preparar otra partida' : 'Ocultar Tu Pool y Meta';
-    if (!isHidden) {
-      homePrepDrawer.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  });
+/** Cambia de fase: en partida real no se puede forzar; en modo demo/normal se simula la fase. */
+async function goPhase(target) {
+  const isLiveReal =
+    currentState && !currentState.demoScenario && (currentState.mode === 'IN_GAME' || currentState.mode === 'CHAMP_SELECT');
+  if (isLiveReal) return;
+  const scenario = target === 'champ_select' ? 'champ_select_demo' : target === 'in_game' ? 'jungle_midgame' : 'off';
+  try {
+    await fetch(`/api/demo/${scenario}`, { method: 'POST' });
+  } catch {
+    // ignore network error
+  }
 }
 
-document.querySelectorAll('#mpPhaseTabs .mp-phase-tab').forEach((btn) => {
-  btn.addEventListener('click', async () => {
-    const target = btn.dataset.phaseTab;
-    const isLiveReal =
-      currentState &&
-      !currentState.demoScenario &&
-      (currentState.mode === 'IN_GAME' || currentState.mode === 'CHAMP_SELECT');
-    if (isLiveReal) return;
-    const scenario =
-      target === 'champ_select'
-        ? 'champ_select_demo'
-        : target === 'in_game'
-          ? 'jungle_midgame'
-          : 'off';
-    try {
-      await fetch(`/api/demo/${scenario}`, { method: 'POST' });
-    } catch {
-      // ignore network error
-    }
-  });
+document.querySelectorAll('[data-phase-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => goPhase(btn.dataset.phaseTab));
 });
+
+// Post-partida → "Preparar otra partida" lleva a Selección, igual que en Magic Patterns.
+el('prepMatchBtn')?.addEventListener('click', () => goPhase('champ_select'));
+
+// Selección → botón inferior aplica runas y build (mismo flujo que el botón de forzar).
+el('selectApplyBtn')?.addEventListener('click', () => el('manualSyncSetupBtn')?.click());
 
 fetch('/api/status')
   .then((r) => r.json())
