@@ -154,7 +154,9 @@ function getPlayerItemGold(player: LivePlayer, patchService: PatchSyncService): 
   for (const item of player.items) {
     if (item.slot === 6) continue;
     const patchItem = patchService.getItemById(item.itemID);
-    const unitCost = item.price > 0 ? item.price : patchItem?.goldTotal ?? 0;
+    // Riot's Live Client API `item.price` is the combine/recipe cost, NOT the total item cost.
+    // Always prefer Data Dragon's `goldTotal` when available.
+    const unitCost = patchItem && patchItem.goldTotal > 0 ? patchItem.goldTotal : item.price > 0 ? item.price : 0;
     sum += unitCost * Math.max(1, item.count);
   }
   return sum;

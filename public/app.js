@@ -1234,9 +1234,14 @@ function renderBuyNowAndBuild(snapshot) {
       ventaja: csNow >= csTarget,
     },
     {
-      nombre: 'Oro del equipo',
-      valor: `${diff >= 0 ? '+' : ''}${diff}`,
-      lectura: diff >= 0 ? 'Vas por delante en objetos' : 'Vas por detrás en objetos',
+      nombre: 'Oro en objetos',
+      valor: `${diff >= 0 ? '+' : ''}${diff}g`,
+      lectura:
+        snapshot.teamItemGoldAlly != null && snapshot.teamItemGoldEnemy != null
+          ? `Tuyo ${(snapshot.teamItemGoldAlly / 1000).toFixed(1)}k · Rival ${(snapshot.teamItemGoldEnemy / 1000).toFixed(1)}k`
+          : diff >= 0
+            ? 'Vas por delante en objetos'
+            : 'Vas por detrás en objetos',
       ventaja: diff >= 0,
     },
     {
