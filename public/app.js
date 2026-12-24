@@ -1117,7 +1117,7 @@ function renderEmlColumn(containerId, items) {
 function renderBuyNowAndBuild(snapshot) {
   const gold = snapshot.currentGold;
   const eml = snapshot.earlyMidLateBuild || { early: [], mid: [], late: [] };
-  const steps = [...(eml.early || []), ...(eml.mid || []), ...(eml.late || [])].slice(0, 6);
+  const steps = [...(eml.early || []), ...(eml.mid || []), ...(eml.late || [])].slice(0, 7);
   const ta = snapshot.threatAnalysis;
 
   const compEl = el('buildCompSummary');
@@ -1151,8 +1151,16 @@ function renderBuyNowAndBuild(snapshot) {
       if (ta.needsMagicPen) {
         reasons.push({ tag: '🔮 Pen. Mágica', cls: 'text-acento', text: '2+ rivales acumulando Resist. Mágica.' });
       }
+      const offMetaEnemies = (ta.enemies || []).filter((e) => e.isOffMetaBuild && e.detectedBuildLabel);
+      for (const e of offMetaEnemies) {
+        reasons.push({
+          tag: `🔄 ${e.championName} va ${e.detectedBuildLabel}`,
+          cls: 'text-oro',
+          text: 'Cambio de build detectado en vivo — revisa Alternativas flexibles.',
+        });
+      }
 
-      const compCount = steps.filter((s) => s.isCompAdapted || s.dynamicTag).length;
+      const compCount = steps.filter((s) => s.isCompAdapted).length;
       compEl.innerHTML = `
         <div class="rounded-lg border border-linea bg-panel p-2.5">
           <div class="flex items-center justify-between gap-2 text-xs font-bold">
@@ -1180,7 +1188,8 @@ function renderBuyNowAndBuild(snapshot) {
       .map((it) => {
         const owned = Boolean(it.owned);
         const target = Boolean(it.isCurrentTarget) && !owned;
-        const isComp = Boolean(it.isCompAdapted || it.dynamicTag);
+        const isComp = Boolean(it.isCompAdapted);
+        const hasStateTag = !isComp && Boolean(it.dynamicTag);
         const rowCls = target
           ? '-mx-2 bg-panel p-2 border border-oro/40'
           : isComp
@@ -1193,7 +1202,9 @@ function renderBuyNowAndBuild(snapshot) {
             : 'bg-acento/15 text-acento';
         const compBadge = isComp
           ? `<span class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ${badgeCls}">POR COMP · ${it.dynamicTag || 'SITUACIONAL'}</span>`
-          : '';
+          : hasStateTag
+            ? `<span class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold bg-oro/15 text-oro">${it.dynamicTag}</span>`
+            : '';
         const statusLine = it.statusNote ? it.statusNote : owned
           ? 'Ya lo tienes'
           : target
@@ -1509,6 +1520,8 @@ function renderHomeDashboard() {
 
 let macroCoachData = null;
 let poolAnalysisData = null;
+let idleSubView = 'home';
+let wasInLiveGame = false;
 
 function renderMacroCoachCard(report) {
   const lm = report?.lastMatch;
@@ -1525,7 +1538,9 @@ function renderMacroCoachCard(report) {
     img.classList.add('hidden');
   }
 
+  const homeLastEl = el('homeLastMatchSummary');
   if (!hasAny) {
+    if (homeLastEl) homeLastEl.textContent = 'Sin partida reciente registrada';
     titleEl.textContent = 'Sin partidas aún';
     titleEl.className = 'font-num text-[38px] leading-none font-bold text-acento';
     subEl.textContent = 'Juega una partida para ver tu resumen';
@@ -1541,6 +1556,16 @@ function renderMacroCoachCard(report) {
   const strength = (report.strengths || [])[0];
   const improve = (report.improvements || [])[0];
   const gano = lm ? Boolean(lm.win) : true;
+  if (homeLastEl) {
+    if (lm) {
+      const kdaStr = lm.kda ? ` (${lm.kda})` : `${lm.kills ?? 0}/${lm.deaths ?? 0}/${lm.assists ?? 0}`;
+      homeLastEl.textContent = `${gano ? 'Victoria' : 'Derrota'} · ${lm.championName}${lm.kills != null || lm.kda ? ` (${kdaStr.replace(/[()]/g, '')})` : ''}`;
+      homeLastEl.className = `mt-1 text-sm font-semibold ${gano ? 'text-acento' : 'text-peligro'}`;
+    } else if (m) {
+      homeLastEl.textContent = `Últimas ${m.totalGames} partidas analizadas`;
+      homeLastEl.className = 'mt-1 text-sm font-semibold text-texto';
+    }
+  }
   titleEl.textContent = lm ? (gano ? 'Victoria' : 'Derrota') : 'Resumen de tu cuenta';
   titleEl.className = `font-num text-[38px] leading-none font-bold ${lm && !gano ? 'text-peligro' : 'text-acento'}`;
   subEl.textContent = lm
@@ -1811,9 +1836,11 @@ function renderCockpitAhora(m) {
   const missing = primary ? Math.max(0, primary.remainingCost - m.currentGold) : 0;
   const ctaText = !primary
     ? `${m.currentGold} de oro acumulados`
-    : primary.canAffordNow
-      ? `${isStarter ? 'Compra inicial lista' : 'Listo para comprar'} · ${m.currentGold} de oro`
-      : `Te faltan ${missing} de oro para ${primary.name}`;
+    : primary.canAffordNow && primary.remainingCost === 0
+      ? `⚡ Evolución gratis lista: ${primary.name}`
+      : primary.canAffordNow
+        ? `${isStarter ? 'Compra inicial lista' : 'Listo para comprar'} · ${m.currentGold} de oro`
+        : `Te faltan ${missing} de oro para ${primary.name}`;
   el('cockpitBuyBlock').innerHTML = `
     <div class="flex items-center justify-between gap-2">
       <h2 class="text-[17px] font-bold">Compra ahora</h2>
@@ -1826,13 +1853,20 @@ function renderCockpitAhora(m) {
       ${
         items.length > 0
           ? items
-              .map(
-                (it) => `
+              .map((it) => {
+                const cost = typeof it.remainingCost === 'number' ? it.remainingCost : it.goldTotal;
+                const costLabel = it.canAffordNow
+                  ? cost === 0
+                    ? 'GRATIS'
+                    : `${cost}g · Lista`
+                  : `Faltan ${Math.max(0, cost - m.currentGold)}g`;
+                const costCls = it.canAffordNow ? 'text-acento' : 'text-oro';
+                return `
           <li class="flex items-center gap-2.5">
             <img src="${it.iconUrl || ''}" alt="" class="size-11 shrink-0 rounded-md" />
-            <p class="min-w-0 text-[15px] leading-tight font-semibold">${it.name}<span class="block font-num text-lg leading-tight font-bold text-oro">${it.remainingCost}</span>${it.reasonTag ? `<span class="block truncate text-[11px] font-medium text-acento">${it.reasonTag}</span>` : ''}</p>
-          </li>`,
-              )
+            <p class="min-w-0 text-[15px] leading-tight font-semibold">${it.name}<span class="block font-num text-base leading-tight font-bold ${costCls}">${costLabel}</span>${it.reasonTag ? `<span class="block truncate text-[11px] font-medium text-acento">${it.reasonTag}</span>` : ''}</p>
+          </li>`;
+              })
               .join('')
           : '<li class="col-span-2 text-sm text-suave">Sin compras pendientes por ahora.</li>'
       }
@@ -1960,12 +1994,30 @@ function renderState(state) {
 
   const isChampSelect = state.mode === 'CHAMP_SELECT' || state.mode === 'DEMO_CHAMP_SELECT';
   const isInGame = state.mode === 'IN_GAME' || state.mode === 'DEMO_IN_GAME';
+  if (state.mode === 'IN_GAME') wasInLiveGame = true;
+  if (!isChampSelect && !isInGame && wasInLiveGame) {
+    wasInLiveGame = false;
+    idleSubView = 'post_game';
+  }
+  const showHome = !isChampSelect && !isInGame && idleSubView === 'home';
+  const showPost = !isChampSelect && !isInGame && idleSubView === 'post_game';
 
-  setVisible(el('idleView'), !isChampSelect && !isInGame);
+  setVisible(el('homeView'), showHome);
+  setVisible(el('idleView'), showPost);
   setVisible(el('champSelectView'), isChampSelect);
   setVisible(el('inGameView'), isInGame);
   el('laneRadarCard').classList.toggle('hidden', !isInGame);
-  setPhaseTabsActive(isInGame ? 'in_game' : isChampSelect ? 'champ_select' : 'post_game');
+  setPhaseTabsActive(isInGame ? 'in_game' : isChampSelect ? 'champ_select' : idleSubView);
+
+  const heroStatusEl = el('homeHeroStatus');
+  if (heroStatusEl) {
+    heroStatusEl.textContent = state.lcuConnected
+      ? `🟢 LoL conectado${state.summonerName ? ` · ${state.summonerName}` : ''}`
+      : '⏳ Esperando cliente LoL';
+    heroStatusEl.className = state.lcuConnected
+      ? 'rounded-full border border-acento/40 bg-acento/10 px-3 py-1 text-xs font-semibold text-acento'
+      : 'rounded-full border border-linea bg-panel px-3 py-1 text-xs font-semibold text-suave';
+  }
 
   if (!isChampSelect && !isInGame) {
     const badges = el('idleBadges');
@@ -2378,6 +2430,19 @@ async function goPhase(target) {
   const isLiveReal =
     currentState && !currentState.demoScenario && (currentState.mode === 'IN_GAME' || currentState.mode === 'CHAMP_SELECT');
   if (isLiveReal) return;
+  if (target === 'home' || target === 'post_game') {
+    idleSubView = target;
+    if (currentState?.demoScenario) {
+      try {
+        await fetch('/api/demo/off', { method: 'POST' });
+      } catch {
+        // ignore network error
+      }
+      return;
+    }
+    if (currentState) renderState(currentState);
+    return;
+  }
   const scenario = target === 'champ_select' ? 'champ_select_demo' : target === 'in_game' ? 'jungle_midgame' : 'off';
   try {
     await fetch(`/api/demo/${scenario}`, { method: 'POST' });
@@ -2389,6 +2454,8 @@ async function goPhase(target) {
 document.querySelectorAll('[data-phase-tab]').forEach((btn) => {
   btn.addEventListener('click', () => goPhase(btn.dataset.phaseTab));
 });
+
+el('homeGoPostBtn')?.addEventListener('click', () => goPhase('post_game'));
 
 // Post-partida → "Preparar otra partida" lleva a Selección, igual que en Magic Patterns.
 el('prepMatchBtn')?.addEventListener('click', () => goPhase('champ_select'));
