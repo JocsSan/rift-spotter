@@ -1286,10 +1286,10 @@ function renderMacroCoachCard(report) {
   const metricsHtml = m
     ? `
       <div class="macro-metrics-row">
-        <div class="macro-stat"><span>WR (${m.totalGames}p)</span><strong>${m.overallWinratePct}%</strong></div>
-        <div class="macro-stat"><span>CS/m</span><strong>${m.avgCsPerMin}</strong></div>
-        <div class="macro-stat"><span>Vis/m</span><strong>${m.avgVisionPerMin}</strong></div>
-        <div class="macro-stat"><span>Muertes</span><strong>${m.avgDeaths}</strong></div>
+        <div class="macro-stat" title="Win Rate: porcentaje de victorias en tus últimas ${m.totalGames} partidas"><span>WR (${m.totalGames}p)</span><strong>${m.overallWinratePct}%</strong><small>Victorias</small></div>
+        <div class="macro-stat" title="Creep Score por minuto: súbditos y monstruos de jungla por minuto"><span>CS/m</span><strong>${m.avgCsPerMin}</strong><small>Súbditos/m</small></div>
+        <div class="macro-stat" title="Puntuación de visión por minuto (wards puestos y destruidos)"><span>Vis/m</span><strong>${m.avgVisionPerMin}</strong><small>Visión/m</small></div>
+        <div class="macro-stat" title="Promedio de muertes por partida"><span>Muertes</span><strong>${m.avgDeaths}</strong><small>Prom./part.</small></div>
       </div>
     `
     : '';
@@ -1570,15 +1570,15 @@ function renderState(state) {
                 <span class="draft-cat-pill ${pick.category || ''}">${pick.categoryLabel || ''}</span>
               </div>
               <div class="draft-metrics">
-                <div class="draft-metric-box ${wrCls}">
+                <div class="draft-metric-box ${wrCls}" title="Win Rate global del campeón en este parche">
                   <div class="draft-metric-lbl">WR Parche</div>
                   <div class="draft-metric-val">${pick.metaWinratePct}%</div>
                 </div>
-                <div class="draft-metric-box ${synCls}">
+                <div class="draft-metric-box ${synCls}" title="Probabilidad estimada de victoria combinando meta, composición y tu cuenta">
                   <div class="draft-metric-lbl">${pick.estimatedWinProbPct ? 'Prob. Win' : 'Sinergia'}</div>
                   <div class="draft-metric-val">${winProbLabel}</div>
                 </div>
-                <div class="draft-metric-box ${personalCls}">
+                <div class="draft-metric-box ${personalCls}" title="Tu Maestría (M) y puntos acumulados con este campeón">
                   <div class="draft-metric-lbl">Tu Cuenta</div>
                   <div class="draft-metric-val">${personalShort}</div>
                 </div>

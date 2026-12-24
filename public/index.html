@@ -219,9 +219,9 @@
       <section id="laneRadarCard" class="card hidden">
         <div class="threat-bar-wrap" style="margin-bottom: 8px;">
           <div class="threat-header">
-            <span id="threatAdLabel" style="color: #fb923c;">AD 50%</span>
-            <span id="threatGoldDiff" style="color: var(--muted);">Equipo: 0g</span>
-            <span id="threatApLabel" style="color: #60a5fa;">AP 50%</span>
+            <span id="threatAdLabel" style="color: #fb923c;" title="AD (Daño Físico): porcentaje de daño físico del equipo rival">AD 50%</span>
+            <span id="threatGoldDiff" style="color: var(--muted);" title="Diferencia aproximada de oro en ítems entre tu equipo y el rival">Equipo: 0g</span>
+            <span id="threatApLabel" style="color: #60a5fa;" title="AP (Daño Mágico): porcentaje de daño mágico del equipo rival">AP 50%</span>
           </div>
           <div class="threat-bar">
             <div id="threatAdBar" class="threat-ad" style="width: 50%;"></div>
@@ -246,6 +246,25 @@
         <div id="adviceHeadline" class="advice-headline"></div>
         <div id="adviceSpoken" class="advice-spoken"></div>
         <div id="adviceOptions" class="option-list"></div>
+      </section>
+
+      <!-- Collapsible Glossary of Acronyms -->
+      <section class="card">
+        <details class="demo-drawer glossary-drawer">
+          <summary>📖 Glosario rápido de siglas (WR, CS/m, AD, AP, CC...)</summary>
+          <div class="glossary-grid">
+            <div class="glossary-item"><strong>WR (Win Rate)</strong><span>Porcentaje de partidas ganadas con ese campeón o en tu cuenta.</span></div>
+            <div class="glossary-item"><strong>Prob. Win</strong><span>Probabilidad estimada de victoria sumando meta, composición y tu dominio.</span></div>
+            <div class="glossary-item"><strong>CS / CS/m</strong><span>Súbditos y monstruos de jungla asesinados (y promedio por minuto).</span></div>
+            <div class="glossary-item"><strong>Vis/m</strong><span>Puntuación de visión por minuto (wards colocados y destruidos).</span></div>
+            <div class="glossary-item"><strong>KDA</strong><span>Asesinatos / Muertes / Asistencias en la partida.</span></div>
+            <div class="glossary-item"><strong>AD / AP</strong><span>AD = Daño Físico (Ataque) · AP = Daño Mágico (Poder de Habilidad).</span></div>
+            <div class="glossary-item"><strong>CC Duro</strong><span>Control de masas: aturdimientos, raíces o levantamientos que inmovilizan.</span></div>
+            <div class="glossary-item"><strong>Frontline</strong><span>Tanque o peleador que aguanta el daño al frente del equipo.</span></div>
+            <div class="glossary-item"><strong>T1 / T2</strong><span>Torre exterior (T1) y torre interior (T2) de cada línea.</span></div>
+            <div class="glossary-item"><strong>M4 / M7 (pts)</strong><span>Nivel de Maestría y puntos acumulados con ese campeón en tu cuenta.</span></div>
+          </div>
+        </details>
       </section>
 
       <!-- Collapsible Demo Drawer -->
