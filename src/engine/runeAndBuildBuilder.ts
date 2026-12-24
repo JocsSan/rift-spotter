@@ -11,6 +11,7 @@ export interface ChampSetupContext {
   enemyHeavyCc: boolean;
   enemyHeavyAp: boolean;
   enemyHeavyAd: boolean;
+  enemyHasShields?: boolean;
   opggBuild?: OpggChampionBuild | null;
   ownedItemIds?: number[];
 }
@@ -21,6 +22,8 @@ export interface OrderedChampionBuildPlan {
   bootsId: number;
   coreRouteIds: number[];
   situationalIds: number[];
+  alternateItemIds: number[];
+  optionalItemIds: number[];
 }
 
 export interface RecommendedSummonerSpells {
@@ -41,6 +44,8 @@ export interface GeneratedChampSetup {
 }
 
 const SUPPORT_ONLY_IDS = new Set([3865, 3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6617, 6620, 6621]);
+const CRIT_ITEM_IDS = new Set([3031, 6676, 3508, 3036, 3033, 3085, 3046, 3094, 6673, 6675, 3032]);
+const SERPENTS_FANG_ID = 6695;
 
 function norm(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -238,12 +243,28 @@ export function getOrderedChampionBuildPlan(
     baseCore = [3071, 6610, 3053, 6333, 3026];
   }
 
-  const validCoreCandidates = baseCore.filter((id) => patchService.isValidItemId(id));
-  const coreRouteIds = deduplicateExclusiveItemList(
+  const validCoreCandidates = baseCore.filter(
+    (id) =>
+      patchService.isValidItemId(id) &&
+      (id !== SERPENTS_FANG_ID || Boolean(ctx.enemyHasShields) || Boolean(ctx.ownedItemIds?.includes(SERPENTS_FANG_ID))),
+  );
+  const isCritBuild =
+    ctx.role === 'BOTTOM' || validCoreCandidates.slice(0, 3).some((id) => CRIT_ITEM_IDS.has(id));
+
+  let coreRouteIds = deduplicateExclusiveItemList(
     validCoreCandidates,
     ctx.ownedItemIds ?? [],
     patchService,
   ).slice(0, 5);
+
+  // Swap Lord Dominik (3036) -> Mortal Reminder (3033) for Crit builds vs high-healing drafts
+  if (ctx.enemyHasHighHeal && isCritBuild && patchService.isValidItemId(3033)) {
+    const ldrIdx = coreRouteIds.indexOf(3036);
+    if (ldrIdx !== -1 && !coreRouteIds.includes(3033)) {
+      coreRouteIds = [...coreRouteIds];
+      coreRouteIds[ldrIdx] = 3033;
+    }
+  }
 
   // 4. Cheap Early-Back Components (300g - 1300g) derived from 1st core item recipe + tier-1 boots + cheap anti-heal
   const cheapSet = new Set<number>([1001]);
@@ -304,10 +325,64 @@ export function getOrderedChampionBuildPlan(
   }
 
   const situationalIds = deduplicateExclusiveItemList(
-    Array.from(sitSet).filter((id) => patchService.isValidItemId(id) && (isSupport || !SUPPORT_ONLY_IDS.has(id))),
+    Array.from(sitSet).filter(
+      (id) =>
+        patchService.isValidItemId(id) &&
+        (isSupport || !SUPPORT_ONLY_IDS.has(id)) &&
+        (id !== SERPENTS_FANG_ID || Boolean(ctx.enemyHasShields)),
+    ),
     [...(ctx.ownedItemIds ?? []), ...coreRouteIds],
     patchService,
   ).slice(0, 4);
+
+  // 6. Alternate Items (iTero-style: 6-8 distinct full items from OP.GG 4th/5th + archetype/survival/counter options)
+  const coreSet = new Set<number>([...coreRouteIds, bootsId]);
+  const altRawPool: number[] = [
+    ...(opgg?.fourthItemIds ?? []),
+    ...(opgg?.fifthItemIds ?? []),
+    ...situationalIds,
+    ...(isSupport
+      ? [3190, 3107, 3109, 3050, 3222, 4643, 3504, 6617]
+      : isPureTank
+        ? [3075, 4401, 3143, 3065, 3742, 6665, 3084, 3068]
+        : isAp
+          ? [3157, 3102, 3135, 3137, 3165, 3089, 4645, 3116]
+          : isCritBuild
+            ? [3033, 3036, 6673, 3072, 3026, 3156, 3139, 3085, 3078]
+            : [6333, 3156, 3053, 3026, 6609, 3071, 6692, 6699, 3814, 3742]),
+  ];
+  const alternateItemIds: number[] = [];
+  for (const id of altRawPool) {
+    if (alternateItemIds.length >= 8) break;
+    if (coreSet.has(id) || alternateItemIds.includes(id)) continue;
+    if (!isSupport && SUPPORT_ONLY_IDS.has(id)) continue;
+    if (id === SERPENTS_FANG_ID && !ctx.enemyHasShields) continue;
+    if (!patchService.isValidItemId(id)) continue;
+    const item = patchService.getItemById(id);
+    if (!item || item.isBoots || item.goldTotal < 2100) continue;
+    alternateItemIds.push(id);
+  }
+
+  // 7. Potions & Optionals (early components + reactive components + alternate boots + Dark Seal + Elixirs)
+  const optionalSet = new Set<number>(cheapBackComponentIds);
+  const reactiveCompCandidates = isAp
+    ? [3916, 1082, 3111, 3158, 3020]
+    : isPureTank
+      ? [3076, 3047, 3111, 3158]
+      : isSupport
+        ? [3916, 3076, 3111, 3158, 3047]
+        : [3123, 3155, 3140, 3047, 3111, 3006];
+  for (const id of reactiveCompCandidates) {
+    if (id === bootsId) continue;
+    if (!patchService.isValidItemId(id)) continue;
+    optionalSet.add(id);
+  }
+  for (const elixirId of [2138, 2139, 2140]) {
+    if (patchService.isValidItemId(elixirId)) optionalSet.add(elixirId);
+  }
+  const optionalItemIds = Array.from(optionalSet).filter(
+    (id) => isSupport || !SUPPORT_ONLY_IDS.has(id),
+  );
 
   return {
     starterIds,
@@ -315,6 +390,8 @@ export function getOrderedChampionBuildPlan(
     bootsId,
     coreRouteIds,
     situationalIds,
+    alternateItemIds,
+    optionalItemIds,
   };
 }
 
@@ -332,31 +409,49 @@ export function buildChampionRuneAndItemSetup(
   const buildPlan = getOrderedChampionBuildPlan(ctx, patchService);
   const recommendedSpells = recommendSummonerSpells(ctx);
 
+  const isJungleRole = ctx.role === 'JUNGLE';
+  const isSupportRole = ctx.role === 'UTILITY';
+  const starterPool = new Set<number>(buildPlan.starterIds);
+  if (isJungleRole) {
+    for (const petId of [1101, 1102, 1103]) starterPool.add(petId);
+  } else if (isSupportRole) {
+    starterPool.add(3865);
+  } else {
+    for (const laneStart of [1054, 1055, 1056, 1083]) starterPool.add(laneStart);
+  }
+  for (const consId of [2003, 2031, 2055]) {
+    if (patchService.isValidItemId(consId)) starterPool.add(consId);
+  }
+  const startingItemsList = Array.from(starterPool)
+    .filter((id) => patchService.isValidItemId(id))
+    .map((id) => ({ id: String(id), count: 1 }));
+
+  const mainBuildIds = [
+    buildPlan.coreRouteIds[0],
+    buildPlan.bootsId,
+    ...buildPlan.coreRouteIds.slice(1),
+  ].filter((id): id is number => typeof id === 'number');
+
   const blocks: LcuItemSetBlock[] = [
     {
-      type: '1. Inicio (500g) y Consumibles',
-      items: [
-        ...buildPlan.starterIds.map((id) => ({ id: String(id), count: 1 })),
-        ...(patchService.isValidItemId(2055) ? [{ id: '2055', count: 1 }] : []),
-      ],
+      type: '1. Starting Items · Inicio',
+      items: startingItemsList,
     },
     {
-      type: '2. Primer Back y Componentes Baratos (300g - 1300g)',
-      items: buildPlan.cheapBackComponentIds.map((id) => ({ id: String(id), count: 1 })),
+      type: '2. Main Build · Ruta Principal',
+      items: mainBuildIds.map((id) => ({ id: String(id), count: 1 })),
     },
     {
-      type: '3. Ruta Principal en Orden (1 -> 2 -> 3 -> 4)',
-      items: [
-        buildPlan.coreRouteIds[0],
-        buildPlan.bootsId,
-        ...buildPlan.coreRouteIds.slice(1),
-      ]
-        .filter((id): id is number => typeof id === 'number')
-        .map((id) => ({ id: String(id), count: 1 })),
+      type: '3. Alternate Items · Alternativas y Counters',
+      items: (buildPlan.alternateItemIds.length > 0 ? buildPlan.alternateItemIds : buildPlan.situationalIds).map(
+        (id) => ({ id: String(id), count: 1 }),
+      ),
     },
     {
-      type: '4. Situacionales contra este Rival',
-      items: buildPlan.situationalIds.map((id) => ({ id: String(id), count: 1 })),
+      type: '4. Potions & Optionals · Componentes y Elixires',
+      items: (buildPlan.optionalItemIds.length > 0 ? buildPlan.optionalItemIds : buildPlan.cheapBackComponentIds).map(
+        (id) => ({ id: String(id), count: 1 }),
+      ),
     },
   ];
 
@@ -473,7 +568,7 @@ export function buildChampionRuneAndItemSetup(
     buildPlan,
     recommendedSpells,
     itemSet: {
-      title: `LoL Copiloto - ${champLabel}`,
+      title: `Rift Spotter: ${champLabel} (${ctx.role === 'UNKNOWN' ? 'Flex' : ctx.role})`,
       blocks,
     },
   };

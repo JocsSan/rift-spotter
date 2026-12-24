@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { config } from '../config.js';
-import type { BaseTriggerEvent, JungleDirection, LiveGameData, LiveTrackerContext, RoleOverride, SkillKey } from '../types/lol.js';
+import type { BaseTriggerEvent, JungleDirection, LiveGameData, LiveTrackerContext, Role, RoleOverride, SkillKey } from '../types/lol.js';
 import { localHttpsRequest } from '../utils/localHttps.js';
 
 export class LiveClientMonitorService extends EventEmitter {
@@ -23,6 +23,7 @@ export class LiveClientMonitorService extends EventEmitter {
   private prevWasDeadForReset = false;
   private manualJungleDirection: JungleDirection = 'AUTO';
   private manualRoleOverride: RoleOverride = 'AUTO';
+  private inheritedLcuRole: Role | null = null;
   private trackedProgressChampion = '';
   private backCount = 0;
   private prevTrackHealth = 0;
@@ -62,8 +63,13 @@ export class LiveClientMonitorService extends EventEmitter {
       lastPurchaseGameTimeSec: this.lastPurchaseGameTimeSec,
       manualJungleDirection: this.manualJungleDirection,
       manualRoleOverride: this.manualRoleOverride,
+      inheritedLcuRole: this.inheritedLcuRole ?? undefined,
       backCount: this.backCount,
     };
+  }
+
+  setInheritedLcuRole(role: Role | null): void {
+    this.inheritedLcuRole = role && role !== 'UNKNOWN' ? role : null;
   }
 
   setJungleDirectionOverride(direction: JungleDirection): void {

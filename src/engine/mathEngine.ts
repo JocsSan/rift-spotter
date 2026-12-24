@@ -91,16 +91,45 @@ export function normalizeRole(raw?: string): Role {
 }
 
 const SMITE_REGEX = /smite|aplastar|golpear/i;
+const TELEPORT_REGEX = /teleport|teleportaci/i;
+const EXHAUST_REGEX = /exhaust|extenuaci/i;
+const HEAL_BARRIER_REGEX = /heal|curaci|barrier|barrera|cleanse|purificar/i;
+const TRANSFORMED_FULL_ITEM_IDS = new Set([3040, 3042, 3121, 3869, 3870, 3871, 3876, 3877]);
 
-function playerHasSmite(player: LivePlayer): boolean {
+function getPlayerSpellText(player: LivePlayer): string {
+  const sp = player.summonerSpells;
+  if (!sp) return '';
+  return [sp.summonerSpellOne, sp.summonerSpellTwo]
+    .filter(Boolean)
+    .map((s) => `${s?.rawDisplayName ?? ''} ${s?.displayName ?? ''} ${s?.rawDescription ?? ''}`)
+    .join(' ');
+}
+
+function hasSummonerSpellsInfo(player: LivePlayer): boolean {
   const sp = player.summonerSpells;
   if (!sp) return false;
-  for (const s of [sp.summonerSpellOne, sp.summonerSpellTwo]) {
-    if (!s) continue;
-    const text = `${s.rawDisplayName ?? ''} ${s.displayName ?? ''} ${s.rawDescription ?? ''}`;
-    if (SMITE_REGEX.test(text)) return true;
-  }
-  return false;
+  return Boolean(
+    sp.summonerSpellOne?.displayName ||
+      sp.summonerSpellOne?.rawDisplayName ||
+      sp.summonerSpellTwo?.displayName ||
+      sp.summonerSpellTwo?.rawDisplayName,
+  );
+}
+
+function playerHasSmite(player: LivePlayer): boolean {
+  return SMITE_REGEX.test(getPlayerSpellText(player));
+}
+
+function playerHasTeleport(player: LivePlayer): boolean {
+  return TELEPORT_REGEX.test(getPlayerSpellText(player));
+}
+
+function playerHasExhaust(player: LivePlayer): boolean {
+  return EXHAUST_REGEX.test(getPlayerSpellText(player));
+}
+
+function playerHasHealOrBarrier(player: LivePlayer): boolean {
+  return HEAL_BARRIER_REGEX.test(getPlayerSpellText(player));
 }
 
 function extractCanonicalChampionName(rawChampionName?: string): string {
@@ -108,29 +137,131 @@ function extractCanonicalChampionName(rawChampionName?: string): string {
   return rawChampionName.replace(/^game_character_displayname_/i, '').trim();
 }
 
-export function inferLivePlayerRole(player: LivePlayer, patchService: PatchSyncService): Role {
-  // Highest priority: Smite always means Jungler (even at Level 1 before buying pet or with empty position)
-  if (playerHasSmite(player)) return 'JUNGLE';
+export function isPlayerFullBuild(me: LivePlayer, patchService: PatchSyncService): boolean {
+  const nonTrinket = me.items.filter((i) => i.slot !== 6);
+  if (nonTrinket.length < 6) return false;
+  return nonTrinket.every((i) => {
+    if (TRANSFORMED_FULL_ITEM_IDS.has(i.itemID)) return true;
+    const p = patchService.getItemById(i.itemID);
+    return Boolean(p && ((p.isBoots && p.goldTotal >= 900) || p.goldTotal >= 2100));
+  });
+}
+
+export function inferLivePlayerRole(
+  player: LivePlayer,
+  patchService: PatchSyncService,
+  opts?: { forbidJungle?: boolean; forbidRoles?: Set<Role> },
+): Role {
+  // Highest priority: Smite always means Jungler (unless explicitly forbidden by team override)
+  if (!opts?.forbidJungle && playerHasSmite(player)) return 'JUNGLE';
+
+  const cannotBeJungle = Boolean(
+    opts?.forbidJungle || (hasSummonerSpellsInfo(player) && !playerHasSmite(player)),
+  );
+  const isAllowed = (r: Role): boolean => {
+    if (r === 'UNKNOWN') return false;
+    if (r === 'JUNGLE' && cannotBeJungle) return false;
+    if (opts?.forbidRoles?.has(r)) return false;
+    return true;
+  };
 
   const explicit = normalizeRole(player.position);
-  if (explicit !== 'UNKNOWN') return explicit;
+  if (isAllowed(explicit)) return explicit;
 
   for (const item of player.items) {
-    if (JUNGLE_STARTER_IDS.has(item.itemID)) return 'JUNGLE';
-    if (SUPPORT_STARTER_IDS.has(item.itemID)) return 'UTILITY';
+    if (JUNGLE_STARTER_IDS.has(item.itemID) && isAllowed('JUNGLE')) return 'JUNGLE';
+    if (SUPPORT_STARTER_IDS.has(item.itemID) && isAllowed('UTILITY')) return 'UTILITY';
   }
 
   const canonical = extractCanonicalChampionName(player.rawChampionName);
   const meta = getMetaChampion(player.championName) ?? (canonical ? getMetaChampion(canonical) : undefined);
-  if (meta && meta.roles.length > 0) return meta.roles[0];
-
   const tags = patchService.getChampionTags(player.championName);
-  if (tags.roles.length > 0) return tags.roles[0];
-  if (canonical) {
-    const canonicalTags = patchService.getChampionTags(canonical);
-    if (canonicalTags.roles.length > 0) return canonicalTags.roles[0];
+  const canonicalTags = canonical ? patchService.getChampionTags(canonical) : undefined;
+
+  const candidateRoles: Role[] = [];
+  for (const r of [...(meta?.roles ?? []), ...tags.roles, ...(canonicalTags?.roles ?? [])]) {
+    if (isAllowed(r) && !candidateRoles.includes(r)) candidateRoles.push(r);
   }
-  return 'TOP';
+
+  if (candidateRoles.length > 1) {
+    if (playerHasExhaust(player) && candidateRoles.includes('UTILITY')) return 'UTILITY';
+    if (playerHasHealOrBarrier(player) && candidateRoles.includes('BOTTOM')) return 'BOTTOM';
+    if (playerHasTeleport(player)) {
+      if (candidateRoles.includes('TOP')) return 'TOP';
+      if (candidateRoles.includes('MIDDLE')) return 'MIDDLE';
+    }
+  }
+
+  if (candidateRoles.length > 0) return candidateRoles[0];
+
+  const fallbackOrder: Role[] = cannotBeJungle
+    ? ['TOP', 'MIDDLE', 'BOTTOM', 'UTILITY']
+    : ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
+  for (const r of fallbackOrder) {
+    if (isAllowed(r)) return r;
+  }
+  return cannotBeJungle ? 'TOP' : 'TOP';
+}
+
+export function resolveTeamRoles(
+  teamPlayers: LivePlayer[],
+  patchService: PatchSyncService,
+  overrides?: Map<LivePlayer, Role>,
+): Map<LivePlayer, Role> {
+  const assigned = new Map<LivePlayer, Role>();
+  const taken = new Set<Role>();
+
+  const lock = (player: LivePlayer, role: Role) => {
+    assigned.set(player, role);
+    taken.add(role);
+  };
+
+  // Pass 1: Explicit caller overrides (e.g. manual user role override / inherited LCU role)
+  if (overrides) {
+    for (const p of teamPlayers) {
+      const ov = overrides.get(p);
+      if (ov && ov !== 'UNKNOWN' && !taken.has(ov)) {
+        lock(p, ov);
+      }
+    }
+  }
+
+  // Pass 2: True Jungler(s) — Smite or Jungle Starter Pet
+  for (const p of teamPlayers) {
+    if (assigned.has(p) || taken.has('JUNGLE')) continue;
+    const hasPet = p.items.some((i) => JUNGLE_STARTER_IDS.has(i.itemID));
+    if (playerHasSmite(p) || hasPet) {
+      lock(p, 'JUNGLE');
+    }
+  }
+
+  // Pass 3: True Support — Support Starter Quest Item (Atlas)
+  for (const p of teamPlayers) {
+    if (assigned.has(p) || taken.has('UTILITY')) continue;
+    const hasSupItem = p.items.some((i) => SUPPORT_STARTER_IDS.has(i.itemID));
+    if (hasSupItem) {
+      lock(p, 'UTILITY');
+    }
+  }
+
+  // Pass 4: Riot explicit position (if not already taken, and never JUNGLE without Smite when spells exist)
+  for (const p of teamPlayers) {
+    if (assigned.has(p)) continue;
+    const explicit = normalizeRole(p.position);
+    if (explicit === 'UNKNOWN' || taken.has(explicit)) continue;
+    if (explicit === 'JUNGLE' && hasSummonerSpellsInfo(p) && !playerHasSmite(p)) continue;
+    lock(p, explicit);
+  }
+
+  // Pass 5: Resolve remaining flex/empty-position players without duplicating roles
+  for (const p of teamPlayers) {
+    if (assigned.has(p)) continue;
+    const forbidJungle = taken.has('JUNGLE') || (hasSummonerSpellsInfo(p) && !playerHasSmite(p));
+    const role = inferLivePlayerRole(p, patchService, { forbidJungle, forbidRoles: taken });
+    lock(p, role);
+  }
+
+  return assigned;
 }
 
 export function findActivePlayer(liveData: LiveGameData): LivePlayer {
@@ -430,26 +561,16 @@ export function computeLanePowerDeltas(
     };
   };
 
-  const otherAllies = hasExplicitMyRole ? allies.filter((p) => p !== me) : allies;
+  const allyOverrides = new Map<LivePlayer, Role>();
+  if (hasExplicitMyRole && myRoleOverride) {
+    allyOverrides.set(me, myRoleOverride);
+  }
+  const allyRoles = resolveTeamRoles(allies, patchService, allyOverrides);
+  const enemyRoles = resolveTeamRoles(enemies, patchService);
+
   for (const role of ROLES_ORDER) {
-    let ally: LivePlayer | undefined;
-    let enemy: LivePlayer | undefined;
-
-    if (hasExplicitMyRole && role === myRoleOverride) {
-      ally = me;
-      enemy =
-        enemies.find((p) => normalizeRole(p.position) === role) ??
-        enemies.find((p) => inferLivePlayerRole(p, patchService) === role) ??
-        enemies[0];
-    } else {
-      ally =
-        otherAllies.find((p) => normalizeRole(p.position) === role) ??
-        (hasExplicitMyRole
-          ? otherAllies.find((p) => normalizeRole(p.position) === 'UNKNOWN' && inferLivePlayerRole(p, patchService) === role)
-          : undefined);
-      enemy = enemies.find((p) => normalizeRole(p.position) === role);
-    }
-
+    const ally = allies.find((p) => allyRoles.get(p) === role);
+    const enemy = enemies.find((p) => enemyRoles.get(p) === role);
     if (!ally || !enemy) continue;
     deltas.push(buildDelta(role, ally, enemy));
   }
@@ -458,7 +579,9 @@ export function computeLanePowerDeltas(
     const pairCount = Math.min(allies.length, enemies.length);
     for (let i = 0; i < pairCount; i++) {
       const assignedRole =
-        hasExplicitMyRole && allies[i] === me ? myRoleOverride! : inferLivePlayerRole(allies[i], patchService);
+        hasExplicitMyRole && allies[i] === me
+          ? myRoleOverride!
+          : allyRoles.get(allies[i]) ?? inferLivePlayerRole(allies[i], patchService);
       deltas.push(buildDelta(assignedRole, allies[i], enemies[i]));
     }
   }
@@ -532,6 +655,7 @@ export function computeBuildRoute(
       enemyHeavyCc: false,
       enemyHeavyAp: threatAnalysis.apThreatPct >= 52,
       enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
+      enemyHasShields: threatAnalysis.needsAntiShield,
       opggBuild,
       ownedItemIds: ownedCompletedIds,
     },
@@ -767,8 +891,38 @@ export function computeCandidateItems(
   const isSupport = myRole === 'UTILITY';
   const isApUser = myTags.damageProfile === 'AP';
   const isTankUser = myTags.isTank;
+  const isCritUser =
+    myRole === 'BOTTOM' || nonTrinket.some((i) => CRIT_ITEM_IDS.has(i.itemID));
   const hasAnyBoots = nonTrinket.some((i) => i.itemID === 1001 || patchService.getItemById(i.itemID)?.isBoots);
   const hasAntiHeal = nonTrinket.some((i) => patchService.getItemById(i.itemID)?.isAntiHeal);
+
+  // Full Build mode (6 completed slots excluding trinket): suggest ONLY the matching 500g Elixir!
+  if (isPlayerFullBuild(me, patchService)) {
+    const hasHealthItems = nonTrinket.filter((i) => {
+      const p = patchService.getItemById(i.itemID);
+      return Boolean(p && (p.stats.FlatHPPoolMod ?? 0) >= 200);
+    }).length >= 2;
+    const elixirId = isApUser
+      ? 2139 // Elixir de Brujería
+      : isTankUser || isSupport || (!isCritUser && hasHealthItems)
+        ? 2138 // Elixir de Hierro
+        : 2140; // Elixir de Furia
+    const elixir = patchService.getItemById(elixirId);
+    if (!elixir) return [];
+    return [
+      {
+        itemId: elixir.id,
+        name: elixir.name,
+        goldTotal: elixir.goldTotal,
+        remainingCost: elixir.goldTotal,
+        canAffordNow: currentGold >= elixir.goldTotal,
+        isComponent: false,
+        reasonTag: 'Full Build · Elixir (500g)',
+        plaintext: elixir.plaintext || elixir.name,
+        iconUrl: elixir.iconUrl,
+      },
+    ];
+  }
 
   const route = precomputedRoute ?? computeBuildRoute(liveData, patchService, myRole, threatAnalysis);
   const results: Array<CandidateItem & { priorityScore: number }> = [];
@@ -820,6 +974,7 @@ export function computeCandidateItems(
         enemyHeavyCc: false,
         enemyHeavyAp: threatAnalysis.apThreatPct >= 52,
         enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
+        enemyHasShields: threatAnalysis.needsAntiShield,
         opggBuild,
       },
       patchService,
@@ -1042,6 +1197,7 @@ export function computeEarlyMidLateBuild(
         enemyHeavyCc: false,
         enemyHeavyAp: threatAnalysis.apThreatPct >= 52,
         enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
+        enemyHasShields: threatAnalysis.needsAntiShield,
       },
       patchService,
     );
@@ -1398,32 +1554,36 @@ export function computeGlanceableTacticalPlan(params: {
   } = params;
 
   const nonTrinket = me.items.filter((i) => i.slot !== 6);
+  const fullBuild = isPlayerFullBuild(me, patchService);
   const hasAntiHeal = nonTrinket.some((i) => patchService.getItemById(i.itemID)?.isAntiHeal);
   const affordablePrimary = candidateItems.find((c) => c.canAffordNow);
-  const canFinishCore = Boolean(affordablePrimary && !affordablePrimary.isComponent && affordablePrimary.goldTotal >= 900);
+  const canFinishCore = Boolean(!fullBuild && affordablePrimary && !affordablePrimary.isComponent && affordablePrimary.goldTotal >= 900);
   const lvl1Start = nonTrinket.length === 0 && currentGold >= 450 && gameTimeSec < 120;
-  const urgentAntiHealBack = threatAnalysis.needsAntiHeal && !hasAntiHeal && currentGold >= 800;
+  const urgentAntiHealBack = !fullBuild && threatAnalysis.needsAntiHeal && !hasAntiHeal && currentGold >= 800;
 
   const lastPurchaseSec = tracker?.lastPurchaseGameTimeSec ?? -999;
   const justBoughtInShop = !lvl1Start && lastPurchaseSec >= 0 && gameTimeSec - lastPurchaseSec < 40;
 
-  const shouldBackNow = Boolean(!justBoughtInShop && (lvl1Start || urgentAntiHealBack || canFinishCore || currentGold >= 1100));
-  const backReasonShort = justBoughtInShop
-    ? 'Recién comprado'
-    : lvl1Start
-      ? 'Compra Inicial'
-      : urgentAntiHealBack
-        ? 'Cortacuras 800g'
-        : canFinishCore && affordablePrimary
-          ? shortItemName(affordablePrimary.name)
-          : currentGold >= 1100
-            ? `${currentGold}g listos`
-            : 'Sigue en mapa';
+  const shouldBackNow = Boolean(!fullBuild && !justBoughtInShop && (lvl1Start || urgentAntiHealBack || canFinishCore || currentGold >= 1100));
+  const backReasonShort = fullBuild
+    ? 'Full Build (6/6)'
+    : justBoughtInShop
+      ? 'Recién comprado'
+      : lvl1Start
+        ? 'Compra Inicial'
+        : urgentAntiHealBack
+          ? 'Cortacuras 800g'
+          : canFinishCore && affordablePrimary
+            ? shortItemName(affordablePrimary.name)
+            : currentGold >= 1100
+              ? `${currentGold}g listos`
+              : 'Sigue en mapa';
 
-  const bestLane = [...laneDeltas]
+  const laneOnlyDeltas = laneDeltas.filter((l) => l.role !== 'JUNGLE');
+  const bestLane = [...laneOnlyDeltas]
     .filter((l) => l.status !== 'DANGER_1V2')
-    .sort((a, b) => b.gankSetupScore - a.gankSetupScore)[0] ?? laneDeltas[0];
-  const dangerLane = laneDeltas.find((l) => l.status === 'DANGER_1V2');
+    .sort((a, b) => b.gankSetupScore - a.gankSetupScore)[0] ?? laneOnlyDeltas[0];
+  const dangerLane = laneOnlyDeltas.find((l) => l.status === 'DANGER_1V2');
   const nextDragonInSec = liveData ? computeNextDragonInSec(liveData) : null;
   const eventsList = liveData?.events?.Events ?? [];
   let hordeKills = 0;
@@ -2051,8 +2211,16 @@ export function computeGankRisk(params: {
     };
   }
 
-  const enemyJgl = enemies.find((p) => inferLivePlayerRole(p, patchService) === 'JUNGLE') ?? null;
-  const enemyMid = enemies.find((p) => inferLivePlayerRole(p, patchService) === 'MIDDLE') ?? null;
+  const alliesForRisk = liveData.allPlayers.filter((p) => p.team === me.team);
+  const allyRolesMap = resolveTeamRoles(
+    alliesForRisk,
+    patchService,
+    new Map([[me, myRole]]),
+  );
+  const enemyRolesMap = resolveTeamRoles(enemies, patchService);
+
+  const enemyJgl = enemies.find((p) => enemyRolesMap.get(p) === 'JUNGLE') ?? null;
+  const enemyMid = enemies.find((p) => enemyRolesMap.get(p) === 'MIDDLE') ?? null;
   const myTags = patchService.getChampionTags(me.championName);
   const myLaneDelta = laneDeltas.find((l) => l.role === myRole);
   const oppChampName = myLaneDelta?.enemyChampion ?? '';
@@ -2065,8 +2233,7 @@ export function computeGankRisk(params: {
 
   // Map known player names to their lane side for kill-event side inference (shared by enemy & ally jungler checks)
   const sideByPlayerName = new Map<string, 'TOP' | 'BOT' | 'MID'>();
-  for (const p of liveData.allPlayers) {
-    const r = inferLivePlayerRole(p, patchService);
+  for (const [p, r] of [...allyRolesMap.entries(), ...enemyRolesMap.entries()]) {
     const s: 'TOP' | 'BOT' | 'MID' | null =
       r === 'TOP' ? 'TOP' : r === 'BOTTOM' || r === 'UTILITY' ? 'BOT' : r === 'MIDDLE' ? 'MID' : null;
     if (!s) continue;
@@ -2240,9 +2407,7 @@ export function computeGankRisk(params: {
 
   // Ally Jungler gank window assessment (100% Riot Vanguard-safe live signals)
   const allyJgl =
-    liveData.allPlayers
-      .filter((p) => p.team === me.team && p !== me)
-      .find((p) => inferLivePlayerRole(p, patchService) === 'JUNGLE') ?? null;
+    alliesForRisk.find((p) => p !== me && allyRolesMap.get(p) === 'JUNGLE') ?? null;
 
   let allyJungler: AllyGankWindow | null = null;
   if (allyJgl) {
@@ -2358,17 +2523,33 @@ export function buildGameMathSnapshot(
   const spentSkillHistory = tracker.spentSkillHistory;
 
   const me = findActivePlayer(liveData);
+  const allies = liveData.allPlayers.filter((p) => p.team === me.team);
+  const enemies = liveData.allPlayers.filter((p) => p.team !== me.team);
+  const allyRoles = resolveTeamRoles(allies, patchService);
   const manualRole = tracker.manualRoleOverride;
+  const meCannotBeJungle = hasSummonerSpellsInfo(me) && !playerHasSmite(me);
+  const explicitMePos = normalizeRole(me.position);
+  const inheritedLcuRole =
+    tracker.inheritedLcuRole &&
+    tracker.inheritedLcuRole !== 'UNKNOWN' &&
+    !(tracker.inheritedLcuRole === 'JUNGLE' && meCannotBeJungle)
+      ? tracker.inheritedLcuRole
+      : undefined;
+
   const myRole: Role =
-    manualRole && manualRole !== 'AUTO' ? manualRole : inferLivePlayerRole(me, patchService);
+    manualRole && manualRole !== 'AUTO'
+      ? manualRole
+      : playerHasSmite(me)
+        ? 'JUNGLE'
+        : explicitMePos !== 'UNKNOWN' && !(explicitMePos === 'JUNGLE' && meCannotBeJungle)
+          ? explicitMePos
+          : inheritedLcuRole ?? allyRoles.get(me) ?? inferLivePlayerRole(me, patchService);
   const opggBuild = opggService?.getChampionBuild(me.championName, myRole) ?? null;
   const gameTimeSec = Math.max(1, Math.floor(liveData.gameData.gameTime));
   const minutes = Math.max(1, gameTimeSec / 60);
   const csPerMin = Number((me.scores.creepScore / minutes).toFixed(1));
   const csTargetPerMin = CS_TARGET_BY_ROLE[myRole];
 
-  const allies = liveData.allPlayers.filter((p) => p.team === me.team);
-  const enemies = liveData.allPlayers.filter((p) => p.team !== me.team);
   const teamItemGoldAlly = allies.reduce((acc, p) => acc + getPlayerItemGold(p, patchService), 0);
   const teamItemGoldEnemy = enemies.reduce((acc, p) => acc + getPlayerItemGold(p, patchService), 0);
 
@@ -3107,6 +3288,11 @@ export function analyzeDraftComposition(
 
   const opggLocalBuild = opggService?.getChampionBuild(champSelect.localChampionName, myRole) ?? null;
 
+  const enemyHasShields =
+    champSelect.theirTeam
+      .filter((s) => s.championId > 0)
+      .filter((s) => HEAVY_SHIELD_CHAMPS.has(normKey(s.championName))).length >= 2;
+
   const setup = buildChampionRuneAndItemSetup(
     {
       championName: champSelect.localChampionName,
@@ -3115,6 +3301,7 @@ export function analyzeDraftComposition(
       enemyHeavyCc,
       enemyHeavyAp,
       enemyHeavyAd,
+      enemyHasShields,
       opggBuild: opggLocalBuild,
     },
     patchService,

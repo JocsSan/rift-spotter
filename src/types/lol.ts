@@ -330,6 +330,7 @@ export interface LiveTrackerContext {
   lastPurchaseGameTimeSec?: number;
   manualJungleDirection?: JungleDirection;
   manualRoleOverride?: RoleOverride;
+  inheritedLcuRole?: Role;
   backCount?: number;
 }
 

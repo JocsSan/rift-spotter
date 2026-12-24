@@ -10,8 +10,10 @@ import {
   computeCandidateItems,
   computeLanePowerDeltas,
   computeThreatAnalysis,
+  isPlayerFullBuild,
+  resolveTeamRoles,
 } from '../engine/mathEngine.js';
-import { getOrderedChampionBuildPlan } from '../engine/runeAndBuildBuilder.js';
+import { buildChampionRuneAndItemSetup, getOrderedChampionBuildPlan } from '../engine/runeAndBuildBuilder.js';
 import { buildSkillOrderPlan } from '../engine/skillOrderBuilder.js';
 import { getDemoScenario } from '../services/mockScenarios.js';
 import { parseOpggConstructorText } from '../services/opggMetaService.js';
@@ -1032,4 +1034,314 @@ test('Live enemy build mutation detects Full-AP Malphite & Hybrid Volibear and g
     (snap.buildAlternatives ?? []).some((a) => /MALPHITE|VOLIBEAR/i.test(a.badge)),
     `Expected reactive counter alternative vs mutated Malphite/Volibear, got: ${(snap.buildAlternatives ?? []).map((a) => a.badge).join(', ')}`,
   );
+});
+
+test('resolveTeamRoles resolves 5v5 flex picks without Smite as non-JUNGLE, tracks true enemy Jungler, and prevents self-gank target', () => {
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const mkSpell = (displayName: string, rawDisplayName: string) => ({ displayName, rawDisplayName });
+
+  // 1. Warwick TOP without Smite (with Teleport) + ally Lee Sin with Smite + enemy Talon with Smite + enemy Warwick TOP without Smite
+  const flexGame: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 300 },
+    allPlayers: [
+      {
+        ...base.allPlayers[0],
+        championName: 'Warwick',
+        position: '',
+        items: [],
+        summonerName: 'TuJugador',
+        riotIdGameName: 'TuJugador',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Teleportación', 'SummonerTeleport'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[1],
+        championName: 'Lee Sin',
+        position: '',
+        items: [],
+        summonerName: 'AllyJgl',
+        riotIdGameName: 'AllyJgl',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Aplastar', 'SummonerSmite'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[2],
+        championName: 'Brand',
+        position: '',
+        items: [],
+        summonerName: 'AllyMid',
+        riotIdGameName: 'AllyMid',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Prender', 'SummonerDot'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[3],
+        championName: 'Jinx',
+        position: '',
+        items: [],
+        summonerName: 'AllyAdc',
+        riotIdGameName: 'AllyAdc',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Barrera', 'SummonerBarrier'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[4],
+        championName: 'Thresh',
+        position: '',
+        items: [{ canUse: false, consumable: false, count: 1, displayName: 'Mapamundi', itemID: 3865, price: 400, rawDescription: '', rawDisplayName: '', slot: 0 }],
+        summonerName: 'AllySup',
+        riotIdGameName: 'AllySup',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Extenuación', 'SummonerExhaust'),
+        },
+        team: 'ORDER',
+      },
+      {
+        ...base.allPlayers[5],
+        championName: 'Warwick',
+        position: '',
+        items: [],
+        summonerName: 'EnemyTop',
+        riotIdGameName: 'EnemyTop',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Teleportación', 'SummonerTeleport'),
+        },
+        team: 'CHAOS',
+      },
+      {
+        ...base.allPlayers[6],
+        championName: 'Talon',
+        position: '',
+        items: [],
+        summonerName: 'EnemyJgl',
+        riotIdGameName: 'EnemyJgl',
+        summonerSpells: {
+          summonerSpellOne: mkSpell('Destello', 'SummonerFlash'),
+          summonerSpellTwo: mkSpell('Aplastar', 'SummonerSmite'),
+        },
+        team: 'CHAOS',
+      },
+      {
+        ...base.allPlayers[7],
+        championName: 'Ahri',
+        position: '',
+        items: [],
+        summonerName: 'EnemyMid',
+        riotIdGameName: 'EnemyMid',
+        team: 'CHAOS',
+      },
+      {
+        ...base.allPlayers[8],
+        championName: 'Caitlyn',
+        position: '',
+        items: [],
+        summonerName: 'EnemyAdc',
+        riotIdGameName: 'EnemyAdc',
+        team: 'CHAOS',
+      },
+      {
+        ...base.allPlayers[9],
+        championName: 'Lux',
+        position: '',
+        items: [{ canUse: false, consumable: false, count: 1, displayName: 'Mapamundi', itemID: 3865, price: 400, rawDescription: '', rawDisplayName: '', slot: 0 }],
+        summonerName: 'EnemySup',
+        riotIdGameName: 'EnemySup',
+        team: 'CHAOS',
+      },
+    ],
+  };
+
+  const allyRoles = resolveTeamRoles(flexGame.allPlayers.slice(0, 5), patchService);
+  assert.equal(allyRoles.get(flexGame.allPlayers[0]), 'TOP');
+  assert.equal(allyRoles.get(flexGame.allPlayers[1]), 'JUNGLE');
+  assert.equal(allyRoles.get(flexGame.allPlayers[2]), 'MIDDLE');
+  assert.equal(allyRoles.get(flexGame.allPlayers[3]), 'BOTTOM');
+  assert.equal(allyRoles.get(flexGame.allPlayers[4]), 'UTILITY');
+
+  const snap = buildGameMathSnapshot(flexGame, patchService);
+  assert.equal(snap.myRole, 'TOP', 'Warwick without Smite must be resolved as TOP, not JUNGLE');
+  assert.equal(snap.gankRisk?.applicable, true, 'Gank risk radar must be active for Warwick TOP');
+  assert.equal(snap.gankRisk?.enemyJunglerName, 'Talon', 'Enemy Jungler must be Talon (Smite), not Warwick TOP');
+  assert.equal(snap.gankRisk?.allyJungler?.championName, 'Lee Sin', 'Ally Jungler must be Lee Sin (Smite)');
+  assert.ok(snap.candidateItems.every((c) => ![1101, 1102, 1103].includes(c.itemId)), 'Must NEVER suggest Jungle pet without Smite');
+
+  // 2. Practice Tool 1v0: Warwick without Smite must STILL never be assigned JUNGLE
+  const pt1v0: LiveGameData = {
+    ...flexGame,
+    allPlayers: [flexGame.allPlayers[0]],
+  };
+  const ptSnap = buildGameMathSnapshot(pt1v0, patchService);
+  assert.equal(ptSnap.myRole, 'TOP');
+
+  // 3. Jungler bestLane must never target JUNGLE (themselves!)
+  const jgBase = getDemoScenario('jungle_midgame').liveData;
+  assert.ok(jgBase);
+  const jgSnap = buildGameMathSnapshot(jgBase, patchService);
+  assert.doesNotMatch(jgSnap.tacticalPlan.goalBanner.leftBadge, /JUNGLE/i);
+  assert.doesNotMatch(jgSnap.tacticalPlan.goalBanner.leftText, new RegExp(jgSnap.myChampion, 'i'));
+});
+
+test('Full Build mode (6 completed slots) suppresses components & shouldBackNow and suggests matching 500g Elixir', () => {
+  const base = getDemoScenario('top_earlygame').liveData;
+  assert.ok(base);
+
+  const mkFull = (id: number, name: string, slot: number, price = 3000) => ({
+    canUse: false, consumable: false, count: 1, displayName: name, itemID: id, price, rawDescription: '', rawDisplayName: '', slot,
+  });
+
+  // 1. Bruiser Full Build (Warwick TOP with HP items + 10,713g) -> Elixir de Hierro (2138), NO Sorbechizos (3155), NO shouldBackNow
+  const bruiserFull: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 943 },
+    activePlayer: { ...base.activePlayer, currentGold: 10713, level: 11 },
+    allPlayers: base.allPlayers.map((p) =>
+      p.championName === 'Urgot'
+        ? {
+            ...p,
+            championName: 'Warwick',
+            position: 'TOP',
+            items: [
+              mkFull(3071, 'Cuchilla Oscura', 0, 3000),
+              mkFull(3111, 'Botas de Mercurio', 1, 1250),
+              mkFull(3075, 'Cota de Espinas', 2, 2700),
+              mkFull(3065, 'Apariencia Espiritual', 3, 2900),
+              mkFull(3748, 'Hidra Titánica', 4, 3300),
+              mkFull(6333, 'Danza de la Muerte', 5, 3300),
+            ],
+          }
+        : p,
+    ),
+  };
+
+  assert.equal(isPlayerFullBuild(bruiserFull.allPlayers[0], patchService), true);
+  const snapFull = buildGameMathSnapshot(bruiserFull, patchService);
+  assert.equal(snapFull.candidateItems.length, 1);
+  assert.equal(snapFull.candidateItems[0].itemId, 2138, 'Bruiser/Tank full build should get Elixir de Hierro (2138)');
+  assert.equal(snapFull.candidateItems.some((c) => c.itemId === 3155 || c.isComponent), false);
+  assert.equal(snapFull.tacticalPlan.shouldBackNow, false, 'Full build must NOT spam shouldBackNow due to high gold');
+  assert.equal(snapFull.tacticalPlan.backReasonShort, 'Full Build (6/6)');
+
+  // 2. AP Full Build -> Elixir de Brujería (2139)
+  const apFull: LiveGameData = {
+    ...bruiserFull,
+    allPlayers: bruiserFull.allPlayers.map((p) =>
+      p.championName === 'Warwick'
+        ? {
+            ...p,
+            championName: 'Ahri',
+            items: [
+              mkFull(6655, 'Compañero de Luden', 0, 2900),
+              mkFull(3020, 'Botas de Hechicero', 1, 1100),
+              mkFull(3157, 'Reloj de Arena de Zhonya', 2, 3250),
+              mkFull(3135, 'Báculo del Vacío', 3, 3000),
+              mkFull(3165, 'Morellonomicón', 4, 2950),
+              mkFull(4633, 'Agrietador', 5, 3100),
+            ],
+          }
+        : p,
+    ),
+  };
+  const snapAp = buildGameMathSnapshot(apFull, patchService);
+  assert.equal(snapAp.candidateItems[0].itemId, 2139, 'AP full build should get Elixir de Brujería (2139)');
+});
+
+test('buildChampionRuneAndItemSetup emits iTero-style 4-block shop set with alternates, optionals, and crit anti-heal swap', () => {
+  const testPatch = new PatchSyncService();
+  const origIsValid = testPatch.isValidItemId.bind(testPatch);
+  const origGetItem = testPatch.getItemById.bind(testPatch);
+  const extra: Record<number, { name: string; gold: number; isAntiHeal?: boolean; isArmorPen?: boolean }> = {
+    6695: { name: 'Colmillo de Serpiente', gold: 2500 },
+    3033: { name: 'Recordatorio Mortal', gold: 3300, isAntiHeal: true, isArmorPen: true },
+  };
+  testPatch.isValidItemId = (id) => Boolean(extra[id]) || origIsValid(id);
+  testPatch.getItemById = (id) =>
+    extra[id]
+      ? {
+          id,
+          name: extra[id].name,
+          plaintext: extra[id].name,
+          description: extra[id].name,
+          goldTotal: extra[id].gold,
+          goldBase: extra[id].gold,
+          purchasable: true,
+          tags: ['Damage'],
+          stats: { FlatPhysicalDamageMod: 45 },
+          from: [],
+          into: [],
+          isBoots: false,
+          isAntiHeal: Boolean(extra[id].isAntiHeal),
+          isArmor: false,
+          isMagicResist: false,
+          isArmorPen: Boolean(extra[id].isArmorPen),
+          isMagicPen: false,
+          isSupportItem: false,
+          iconUrl: '',
+        }
+      : origGetItem(id);
+
+  const setup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Jinx',
+      role: 'BOTTOM',
+      enemyHasHighHeal: true,
+      enemyHeavyCc: false,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+      enemyHasShields: false,
+      opggBuild: {
+        championName: 'Jinx',
+        role: 'BOTTOM',
+        source: 'opgg',
+        fetchedAt: new Date().toISOString(),
+        starterIds: [1055, 2003],
+        bootsId: 3006,
+        coreItemIds: [6676, 3031, 3036],
+        fourthItemIds: [3072, 6695, 3026],
+        fifthItemIds: [3026, 6673, 3156],
+        runePage: null,
+        skillOrder: ['Q', 'W', 'E'],
+        summonerSpellIds: [4, 21],
+        weakCounters: [],
+      },
+    },
+    testPatch,
+  );
+
+  assert.match(setup.itemSet.title, /^Rift Spotter: Jinx \(BOTTOM\)$/);
+  assert.equal(setup.itemSet.blocks.length, 4);
+  assert.match(setup.itemSet.blocks[0].type, /Starting Items/i);
+  assert.match(setup.itemSet.blocks[1].type, /Main Build/i);
+  assert.match(setup.itemSet.blocks[2].type, /Alternate Items/i);
+  assert.match(setup.itemSet.blocks[3].type, /Potions & Optionals/i);
+
+  const mainIds = setup.itemSet.blocks[1].items.map((i) => Number(i.id));
+  const altIds = setup.itemSet.blocks[2].items.map((i) => Number(i.id));
+  const optIds = setup.itemSet.blocks[3].items.map((i) => Number(i.id));
+
+  assert.ok(mainIds.includes(3033), 'Crit build vs high healing must swap LDR (3036) -> Mortal Reminder (3033)');
+  assert.equal(mainIds.includes(3036), false);
+  assert.equal(altIds.includes(6695), false, 'Serpent Fang (6695) must be excluded when enemyHasShields is false');
+  assert.ok(altIds.length >= 3, 'Expected multiple complete items in Alternate Items block');
+  for (const id of altIds) {
+    assert.equal(mainIds.includes(id), false, `Alternate item ${id} must not duplicate Main Build`);
+  }
+  assert.ok(optIds.includes(2140), 'Optionals block must include Elixirs');
+  assert.ok(setup.itemSet.blocks[0].items.some((i) => i.id === '2031' || i.id === '2055'), 'Starting Items must include Refillable / Control Ward');
 });
