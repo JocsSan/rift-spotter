@@ -1346,7 +1346,7 @@ export function computeGlanceableTacticalPlan(params: {
 
     const isLateMacro = gameTimeSec >= 1080;
     const backCount = tracker?.backCount ?? 0;
-    const isPostBackHalfClear = !isLateMacro && !recentFight && backCount >= 1 && campsClearedInCycle < 3;
+    const isPostBackHalfClear = !isLateMacro && !recentFight && backCount >= 1 && campsClearedInCycle <= 3;
 
     let halfClearLabel = 'BOTSIDE';
     let halfClearCamps: Array<{ icon: string; name: string }> = [];

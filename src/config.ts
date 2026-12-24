@@ -20,7 +20,7 @@ export const config = {
   publicDir: path.join(ROOT_DIR, 'public'),
 
   port: parsePositiveInt(process.env.PORT, 3000),
-  livePollMs: parsePositiveInt(process.env.LIVE_POLL_MS, 750),
+  livePollMs: parsePositiveInt(process.env.LIVE_POLL_MS, 400),
   lcuPollMs: parsePositiveInt(process.env.LCU_POLL_MS, 1200),
   adviceCacheTtlMs: parsePositiveInt(process.env.ADVICE_CACHE_TTL_MS, 20000),
   baseTriggerCooldownMs: parsePositiveInt(process.env.BASE_TRIGGER_COOLDOWN_MS, 45000),

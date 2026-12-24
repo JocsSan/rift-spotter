@@ -2086,6 +2086,7 @@ const MINIMAP_CAMPS = {
   lobos: [25.6, 56.5],
   picuchillos: [46.9, 63.6],
   rojo: [52.3, 73],
+  rocas: [57.8, 82.8],
 };
 const normKey = (s) =>
   String(s || '')
