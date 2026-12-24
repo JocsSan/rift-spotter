@@ -19,8 +19,8 @@ export const LATINO_VOICES: LatinoVoiceOption[] = [
 ];
 
 const VALID_VOICE_IDS = new Set(LATINO_VOICES.map((v) => v.id));
-const MAX_CACHE_ENTRIES = 60;
-const SYNTH_TIMEOUT_MS = 4500;
+const MAX_CACHE_ENTRIES = 200;
+const SYNTH_TIMEOUT_MS = 3200;
 
 function sanitizeForSpeech(input: string): string {
   return input
@@ -39,6 +39,7 @@ function sanitizeForSpeech(input: string): string {
 
 export class TtsService {
   private readonly cache = new Map<string, Buffer>();
+  private readonly inFlight = new Map<string, Promise<Buffer>>();
 
   getVoices(): { defaultVoice: string; voices: LatinoVoiceOption[] } {
     return {
@@ -68,6 +69,17 @@ export class TtsService {
       return cached;
     }
 
+    const existing = this.inFlight.get(cacheKey);
+    if (existing) return existing;
+
+    const job = this.synthesizeUncached(resolvedVoice, cleanText, cacheKey).finally(() => {
+      this.inFlight.delete(cacheKey);
+    });
+    this.inFlight.set(cacheKey, job);
+    return job;
+  }
+
+  private async synthesizeUncached(resolvedVoice: string, cleanText: string, cacheKey: string): Promise<Buffer> {
     const tts = new MsEdgeTTS({
       connectionTimeoutMs: SYNTH_TIMEOUT_MS,
       synthesisTimeoutMs: SYNTH_TIMEOUT_MS,
@@ -75,7 +87,7 @@ export class TtsService {
 
     try {
       await tts.setMetadata(resolvedVoice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-      const { audioStream } = tts.toStream(cleanText, { rate: '+6%' });
+      const { audioStream } = tts.toStream(cleanText, { rate: '+10%' });
 
       const audioBuffer = await new Promise<Buffer>((resolve, reject) => {
         const chunks: Buffer[] = [];

@@ -1003,6 +1003,58 @@ test('Reactive Spells & Lobby Scouting: recommends Cleanse vs heavy CC and produ
   assert.ok(snap.lobbyScouting!.some((e) => e.tags.some((t) => t.includes('Fed'))));
 });
 
+test('Level-1 Starter Items: suggests starter even if player already holds a ward or potion in inventory', () => {
+  const patchService = new PatchSyncService();
+  const base = getDemoScenario('jungle_midgame').liveData!;
+  const lvl1WithPotion: LiveGameData = {
+    ...base,
+    gameData: { ...base.gameData, gameTime: 25 },
+    activePlayer: {
+      ...base.activePlayer,
+      level: 1,
+      currentGold: 450,
+    },
+    allPlayers: base.allPlayers.map((p) =>
+      p.summonerName === base.activePlayer.summonerName
+        ? {
+            ...p,
+            level: 1,
+            items: [
+              {
+                canUse: true,
+                consumable: true,
+                count: 1,
+                displayName: 'Poción de vida',
+                itemID: 2003,
+                price: 50,
+                rawDescription: '',
+                rawDisplayName: '',
+                slot: 0,
+              },
+              {
+                canUse: true,
+                consumable: false,
+                count: 1,
+                displayName: 'Tótem centinela',
+                itemID: 3340,
+                price: 0,
+                rawDescription: '',
+                rawDisplayName: '',
+                slot: 6,
+              },
+            ],
+          }
+        : p,
+    ),
+  };
+
+  const snap = buildGameMathSnapshot(lvl1WithPotion, patchService);
+  assert.equal(snap.candidateItems[0]?.reasonTag, 'Compra Inicial (Nivel 1)');
+  assert.equal(snap.tacticalPlan.flowSteps[0]?.step, '1. COMPRA INICIAL');
+  assert.equal(snap.buildRoute[0]?.owned, false);
+});
+
+
 
 
 

@@ -144,7 +144,10 @@ export class LiveClientMonitorService extends EventEmitter {
       gameTime - this.lastCycleResetGameTimeSec >= 45;
 
     if (boughtSomething) {
-      this.lastPurchaseGameTimeSec = gameTime;
+      // Ignore Level-1 fountain starter buys (< 75s) for the 40s post-purchase cooldown so starter/route updates stay instant
+      if (gameTime >= 75) {
+        this.lastPurchaseGameTimeSec = gameTime;
+      }
       this.csAtLastBase = currentCs;
       this.lastCycleResetGameTimeSec = gameTime;
       if (gameTime >= 120) this.backCount += 1;

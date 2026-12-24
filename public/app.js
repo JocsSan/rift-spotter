@@ -11,12 +11,45 @@ let selectedHomeRole = localStorage.getItem('lol_copiloto_home_role') || 'ALL';
 let lastHomeSummoner = null;
 
 // --- Strict Single-Channel Sequential Audio Queue (NEVER overlaps) ---
-const INTER_CLIP_GAP_MS = 450;
+const INTER_CLIP_GAP_MS = 140;
+const TTS_FETCH_TIMEOUT_MS = 2600;
+const ttsBlobCache = new Map();
+const MAX_TTS_BLOB_CACHE = 80;
 const audioQueue = [];
 let isPlayingAudio = false;
 let currentAudioKey = null;
 let currentAudioText = '';
 let playbackSessionId = 0;
+
+async function fetchTtsBlob(text, voice) {
+  const key = `${voice}|${text}`;
+  const cached = ttsBlobCache.get(key);
+  if (cached) {
+    ttsBlobCache.delete(key);
+    ttsBlobCache.set(key, cached);
+    return cached;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TTS_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice }),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+    const blob = await res.blob();
+    ttsBlobCache.set(key, blob);
+    if (ttsBlobCache.size > MAX_TTS_BLOB_CACHE) {
+      const oldest = ttsBlobCache.keys().next().value;
+      if (oldest) ttsBlobCache.delete(oldest);
+    }
+    return blob;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // --- Persistent Repeating Orders Registry ---
 // key -> { key, sig, text, priority, repeatEveryMs, lastFinishedAt }
@@ -281,19 +314,13 @@ async function processAudioQueue() {
     let finishedNormally = false;
     try {
       try {
-        const res = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: item.text, voice: selectedVoiceId }),
-        });
-
-        if (mySession !== playbackSessionId) return;
-        if (typeof item.isValid === 'function' && !item.isValid()) {
-          continue;
+        // Prefetch next clip in queue in background so transitions are seamless
+        const nextItem = audioQueue[0];
+        if (nextItem?.text) {
+          void fetchTtsBlob(nextItem.text, selectedVoiceId).catch(() => {});
         }
 
-        if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
-        const blob = await res.blob();
+        const blob = await fetchTtsBlob(item.text, selectedVoiceId);
 
         if (mySession !== playbackSessionId) return;
         if (typeof item.isValid === 'function' && !item.isValid()) {

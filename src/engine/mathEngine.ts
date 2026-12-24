@@ -46,6 +46,13 @@ import { buildSkillOrderPlan } from './skillOrderBuilder.js';
 
 const ROLES_ORDER: Role[] = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
 const JUNGLE_STARTER_IDS = new Set([1101, 1102, 1103]);
+const CONSUMABLE_OR_TRINKET_IDS = new Set([2003, 2031, 2055, 2138, 2139, 2140, 3340, 3363, 3364]);
+
+function getRealEquipmentItems(items: LivePlayer['items']): LivePlayer['items'] {
+  return items.filter(
+    (i) => i.slot !== 6 && !i.consumable && !CONSUMABLE_OR_TRINKET_IDS.has(i.itemID),
+  );
+}
 const SUPPORT_STARTER_IDS = new Set([3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877]);
 const SUPPORT_ONLY_IDS = new Set([
   3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877,
@@ -533,11 +540,12 @@ export function computeBuildRoute(
   const finalCore = deduplicateExclusiveItemList(plannedCorePool, [], patchService).slice(0, 5);
 
   const rawSteps: Array<{ label: string; itemId: number; customOwned?: boolean; dynamicTag?: string }> = [];
+  const realEquipment = getRealEquipmentItems(me.items);
   if (plan.starterIds[0]) {
     rawSteps.push({
       label: 'Inicio',
       itemId: plan.starterIds[0],
-      customOwned: ownedIds.has(plan.starterIds[0]) || nonTrinketItems.length > 0 || liveData.gameData.gameTime > 150,
+      customOwned: ownedIds.has(plan.starterIds[0]) || realEquipment.length > 0 || liveData.gameData.gameTime > 180,
     });
   }
   if (finalCore[0]) {
@@ -667,8 +675,9 @@ export function computeCandidateItems(
     });
   };
 
-  // 1. Level-1 Fountain Start (500g empty inventory): suggest exact Starter + Health Potion!
-  if (nonTrinket.length === 0 && liveData.gameData.gameTime < 150) {
+  // 1. Level-1 Fountain Start (500g, no starter/equipment yet even if ward/potion owned): suggest exact Starter + Health Potion!
+  const realEquipment = getRealEquipmentItems(me.items);
+  if (realEquipment.length === 0 && liveData.gameData.gameTime < 180) {
     const plan = getOrderedChampionBuildPlan(
       {
         championName: me.championName,
@@ -682,9 +691,11 @@ export function computeCandidateItems(
       patchService,
     );
     if (plan.starterIds[0]) {
-      pushCandidate(plan.starterIds[0], 'Compra Inicial (Nivel 1)', 120, { allowDuplicateCheckBypass: true });
+      pushCandidate(plan.starterIds[0], 'Compra Inicial (Nivel 1)', 140, { allowDuplicateCheckBypass: true });
     }
-    pushCandidate(2003, 'Consumible Inicial (50g)', 95, { isComponent: true, allowDuplicateCheckBypass: true });
+    if (!ownedIds.has(2003)) {
+      pushCandidate(2003, 'Consumible Inicial (50g)', 105, { isComponent: true, allowDuplicateCheckBypass: true });
+    }
   }
 
   // 2. Urgent Cheap 800g Anti-Heal Component if enemy healing is out of control
@@ -1087,10 +1098,11 @@ export function computeGlanceableTacticalPlan(params: {
   } = params;
 
   const nonTrinket = me.items.filter((i) => i.slot !== 6);
+  const realEquipment = getRealEquipmentItems(me.items);
   const hasAntiHeal = nonTrinket.some((i) => patchService.getItemById(i.itemID)?.isAntiHeal);
   const affordablePrimary = candidateItems.find((c) => c.canAffordNow);
   const canFinishCore = Boolean(affordablePrimary && !affordablePrimary.isComponent && affordablePrimary.goldTotal >= 900);
-  const lvl1Start = nonTrinket.length === 0 && currentGold >= 450 && gameTimeSec < 120;
+  const lvl1Start = realEquipment.length === 0 && currentGold >= 350 && gameTimeSec < 180;
   const urgentAntiHealBack = threatAnalysis.needsAntiHeal && !hasAntiHeal && currentGold >= 800;
 
   const lastPurchaseSec = tracker?.lastPurchaseGameTimeSec ?? -999;
@@ -1238,7 +1250,7 @@ export function computeGlanceableTacticalPlan(params: {
   const primaryBuy = affordablePrimary ?? candidateItems[0];
   const step1Buy: TacticalFlowStep = shouldBackNow && primaryBuy
     ? {
-        step: '1. BASE YA',
+        step: lvl1Start ? '1. COMPRA INICIAL' : '1. BASE YA',
         title: shortItemName(primaryBuy.name).toUpperCase(),
         sub: `${primaryBuy.remainingCost}g`,
         tone: 'warn',
