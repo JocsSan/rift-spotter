@@ -1372,6 +1372,27 @@ function renderState(state) {
       )
       .join('');
 
+    const bansCard = el('csBansCard');
+    const bansList = el('csBansList');
+    if (bansCard && bansList && rec?.recommendedBans && rec.recommendedBans.length > 0) {
+      bansCard.classList.remove('hidden');
+      bansList.innerHTML = rec.recommendedBans
+        .map(
+          (b) => `
+          <div class="cs-ban-pill ${b.priority === 'HIGH' ? 'high' : ''}">
+            <img src="${b.iconUrl || ''}" alt="${b.name}" class="cs-ban-img" />
+            <div class="cs-ban-info">
+              <div class="cs-ban-name">${b.name}</div>
+              <div class="cs-ban-reason">${b.reason}</div>
+            </div>
+          </div>
+        `,
+        )
+        .join('');
+    } else if (bansCard) {
+      bansCard.classList.add('hidden');
+    }
+
     el('csSuggestionsTitle').textContent = state.summonerName
       ? `🎯 Opciones (${rec?.dataSource || 'Meta'} + ${state.summonerName})`
       : `🎯 Picks Recomendados (${rec?.dataSource || '% Meta'})`;
@@ -1433,6 +1454,24 @@ function renderState(state) {
     el('statGold').textContent = `💰 ${m.currentGold}g`;
 
     renderVisualTempoCard(m);
+    const timersEl = el('objectiveTimersStrip');
+    if (timersEl && m.objectiveTimers && m.objectiveTimers.length > 0) {
+      timersEl.classList.remove('hidden');
+      timersEl.innerHTML = m.objectiveTimers
+        .map(
+          (tm) => `
+          <div class="obj-timer-pill ${tm.tone || 'primary'} ${tm.status === 'UP' || tm.status === 'SPAWNING_SOON' || tm.status === 'ACTIVE_BUFF' ? 'urgent' : ''}">
+            <span class="obj-timer-icon">${tm.icon}</span>
+            <span class="obj-timer-lbl">${tm.label}</span>
+            <strong class="obj-timer-val">${tm.formattedTime}</strong>
+            ${tm.detail ? `<span class="obj-timer-detail">${tm.detail}</span>` : ''}
+          </div>
+        `,
+        )
+        .join('');
+    } else if (timersEl) {
+      timersEl.classList.add('hidden');
+    }
     renderGankRiskCard(m);
     renderDangerStrip(m);
     renderClassicSkillMatrix(m.skillPlan);

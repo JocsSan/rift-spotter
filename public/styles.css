@@ -1751,3 +1751,92 @@ details.demo-drawer > summary {
   color: #e2e8f0;
   line-height: 1.25;
 }
+
+/* Recommended Bans Strip */
+.cs-bans-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px;
+}
+
+.cs-ban-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.cs-ban-pill.high {
+  background: rgba(127, 29, 29, 0.3);
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.cs-ban-img {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  flex-shrink: 0;
+}
+
+.cs-ban-info {
+  min-width: 0;
+}
+
+.cs-ban-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.cs-ban-reason {
+  font-size: 10px;
+  color: #cbd5e1;
+  line-height: 1.25;
+}
+
+/* Objective & Structure Timers Strip */
+.obj-timers-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+.obj-timer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #e2e8f0;
+}
+
+.obj-timer-pill.warn,
+.obj-timer-pill.urgent {
+  background: rgba(180, 83, 9, 0.25);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+}
+
+.obj-timer-pill.ok {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.obj-timer-val {
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.obj-timer-detail {
+  font-size: 10px;
+  opacity: 0.85;
+}
+

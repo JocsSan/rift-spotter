@@ -11,6 +11,7 @@ export interface ChampSetupContext {
   enemyHeavyCc: boolean;
   enemyHeavyAp: boolean;
   enemyHeavyAd: boolean;
+  enemyTankCount?: number;
   opggBuild?: OpggChampionBuild | null;
   ownedItemIds?: number[];
 }
@@ -364,12 +365,39 @@ export function buildChampionRuneAndItemSetup(
   let runePage: LcuRunePagePayload;
 
   if (ctx.opggBuild?.runePage && ctx.opggBuild.runePage.selectedPerkIds.length === 9) {
-    archetypeLabel = 'OP.GG Meta Recomendado';
+    const adaptedPerks = [...ctx.opggBuild.runePage.selectedPerkIds];
+    const adaptNotes: string[] = [];
+
+    // Always adapt defensive stat shard (index 8) to enemy composition
+    if (ctx.enemyHeavyCc && adaptedPerks[8] !== 5013) {
+      adaptedPerks[8] = 5013;
+      adaptNotes.push('+Tenacidad vs CC');
+    } else if (!ctx.enemyHeavyCc && (ctx.enemyHeavyAp || ctx.enemyHeavyAd) && adaptedPerks[8] === 5013) {
+      adaptedPerks[8] = 5001;
+      adaptNotes.push('+Vida escalable');
+    }
+
+    // Precision tree (8000): swap Coup de Grace (8014) -> Cut Down (8017) against 2+ enemy tanks
+    if (
+      (ctx.enemyTankCount ?? 0) >= 2 &&
+      (ctx.opggBuild.runePage.primaryStyleId === 8000 || ctx.opggBuild.runePage.subStyleId === 8000)
+    ) {
+      const coupIdx = adaptedPerks.indexOf(8014);
+      if (coupIdx >= 0 && coupIdx < 6) {
+        adaptedPerks[coupIdx] = 8017;
+        adaptNotes.push('+Derribado vs Tanques');
+      }
+    }
+
+    archetypeLabel =
+      adaptNotes.length > 0
+        ? `OP.GG Meta (${adaptNotes.join(' · ')})`
+        : 'OP.GG Meta Recomendado';
     runePage = {
       name: `Copiloto: ${champLabel}`,
       primaryStyleId: ctx.opggBuild.runePage.primaryStyleId,
       subStyleId: ctx.opggBuild.runePage.subStyleId,
-      selectedPerkIds: ctx.opggBuild.runePage.selectedPerkIds,
+      selectedPerkIds: adaptedPerks,
       current: true,
     };
   } else if (ENCHANTER_SET.has(key) || (ctx.role === 'UTILITY' && tags.damageProfile === 'UTILITY' && !tags.isTank)) {

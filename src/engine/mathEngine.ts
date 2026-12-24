@@ -6,6 +6,8 @@ import { deduplicateExclusiveItemList, hasMutualExclusivityConflict } from './it
 import type {
   AdviceType,
   AllyGankWindow,
+  BanRecommendationEntry,
+  BaronBuffState,
   BuildRouteStep,
   CandidateItem,
   CopilotAdviceOption,
@@ -26,6 +28,7 @@ import type {
   LiveGameData,
   LivePlayer,
   LiveTrackerContext,
+  ObjectiveTimerEntry,
   PlaystyleStance,
   Role,
   SkillKey,
@@ -2029,6 +2032,222 @@ export function computeGankRisk(params: {
   };
 }
 
+export function computeObjectiveTimers(liveData: LiveGameData): {
+  objectiveTimers: ObjectiveTimerEntry[];
+  baronBuff: BaronBuffState | null;
+  voiceAlert: string | null;
+} {
+  const gameTime = Math.max(0, Math.floor(liveData.gameData.gameTime));
+  const events = liveData.events?.Events ?? [];
+  const timers: ObjectiveTimerEntry[] = [];
+  let voiceAlert: string | null = null;
+
+  const fmtCountdown = (sec: number): string => {
+    const s = Math.max(0, Math.ceil(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  };
+
+  // 1. Dragon timer (first spawn 5:00 = 300s, respawn 5:00 = 300s)
+  const dragonKills = events.filter((e) => e.EventName === 'DragonKill');
+  const lastDragon = dragonKills[dragonKills.length - 1];
+  const nextDragonAt = lastDragon ? Math.floor(lastDragon.EventTime) + 300 : 300;
+  const dragonRem = nextDragonAt - gameTime;
+  if (dragonRem <= 0) {
+    timers.push({
+      id: 'dragon',
+      label: 'Dragón',
+      icon: '🐉',
+      status: 'UP',
+      remainingSec: 0,
+      formattedTime: 'VIVO',
+      tone: 'warn',
+    });
+  } else {
+    const soon = dragonRem <= 50;
+    timers.push({
+      id: 'dragon',
+      label: 'Dragón',
+      icon: '🐉',
+      status: soon ? 'SPAWNING_SOON' : 'COUNTDOWN',
+      remainingSec: dragonRem,
+      formattedTime: fmtCountdown(dragonRem),
+      tone: soon ? 'warn' : 'primary',
+    });
+    if (dragonRem >= 35 && dragonRem <= 50) {
+      voiceAlert = `Dragón en ${dragonRem} segundos. Busca back para gastar oro y preparar visión.`;
+    }
+  }
+
+  // 2. Top pit: Voidgrubs (6:00) -> Herald (14:00) -> Baron (20:00, respawn 6:00)
+  const baronKills = events.filter((e) => e.EventName === 'BaronKill');
+  const lastBaron = baronKills[baronKills.length - 1];
+  let baronBuff: BaronBuffState | null = null;
+
+  if (lastBaron && gameTime - lastBaron.EventTime < 180) {
+    const buffRem = Math.max(0, Math.floor(180 - (gameTime - lastBaron.EventTime)));
+    const killerPlayer = liveData.allPlayers.find(
+      (p) =>
+        p.summonerName === lastBaron.KillerName ||
+        p.riotIdGameName === lastBaron.KillerName,
+    );
+    const buffTeam: 'ORDER' | 'CHAOS' | 'UNKNOWN' = killerPlayer?.team ?? 'UNKNOWN';
+    const deadAfterBaron = new Set(
+      events
+        .filter((e) => e.EventName === 'ChampionKill' && e.EventTime > lastBaron.EventTime && e.VictimName)
+        .map((e) => e.VictimName!),
+    );
+    const holders =
+      buffTeam !== 'UNKNOWN'
+        ? liveData.allPlayers
+            .filter(
+              (p) =>
+                p.team === buffTeam &&
+                !p.isDead &&
+                !deadAfterBaron.has(p.summonerName) &&
+                (!p.riotIdGameName || !deadAfterBaron.has(p.riotIdGameName)),
+            )
+            .map((p) => p.championName)
+        : [];
+
+    baronBuff = {
+      active: buffRem > 0,
+      remainingSec: buffRem,
+      team: buffTeam,
+      holders,
+    };
+
+    timers.push({
+      id: 'baron_buff',
+      label: 'Buff Barón',
+      icon: '🟣',
+      status: 'ACTIVE_BUFF',
+      remainingSec: buffRem,
+      formattedTime: fmtCountdown(buffRem),
+      detail: holders.length > 0 ? `${holders.length} activos` : undefined,
+      tone: 'warn',
+    });
+  } else if (gameTime >= 1140 || lastBaron) {
+    const nextBaronAt = lastBaron ? Math.floor(lastBaron.EventTime) + 360 : 1200;
+    const baronRem = nextBaronAt - gameTime;
+    if (baronRem <= 0) {
+      timers.push({
+        id: 'baron',
+        label: 'Barón',
+        icon: '🟣',
+        status: 'UP',
+        remainingSec: 0,
+        formattedTime: 'VIVO',
+        tone: 'warn',
+      });
+    } else {
+      const soon = baronRem <= 50;
+      timers.push({
+        id: 'baron',
+        label: 'Barón',
+        icon: '🟣',
+        status: soon ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: baronRem,
+        formattedTime: fmtCountdown(baronRem),
+        tone: soon ? 'warn' : 'primary',
+      });
+      if (!voiceAlert && baronRem >= 35 && baronRem <= 50) {
+        voiceAlert = `Barón en ${baronRem} segundos. Prepara visión en río superior y limpia oleadas.`;
+      }
+    }
+  } else if (gameTime < 840) {
+    const hordeKills = events.filter((e) => e.EventName === 'HordeKill');
+    if (hordeKills.length < 3) {
+      const grubsRem = 360 - gameTime;
+      timers.push({
+        id: 'voidgrubs',
+        label: 'Larvas',
+        icon: '🪲',
+        status: grubsRem <= 0 ? 'UP' : grubsRem <= 50 ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: Math.max(0, grubsRem),
+        formattedTime: grubsRem <= 0 ? 'VIVAS' : fmtCountdown(grubsRem),
+        tone: grubsRem <= 50 ? 'warn' : 'primary',
+      });
+    } else {
+      const heraldRem = 840 - gameTime;
+      timers.push({
+        id: 'herald',
+        label: 'Heraldo',
+        icon: '👁️',
+        status: heraldRem <= 50 ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: Math.max(0, heraldRem),
+        formattedTime: fmtCountdown(heraldRem),
+        tone: heraldRem <= 50 ? 'warn' : 'primary',
+      });
+    }
+  } else {
+    const heraldKilled = events.some((e) => e.EventName === 'HeraldKill');
+    if (!heraldKilled) {
+      timers.push({
+        id: 'herald',
+        label: 'Heraldo',
+        icon: '👁️',
+        status: 'UP',
+        remainingSec: 0,
+        formattedTime: 'VIVO',
+        tone: 'warn',
+      });
+    }
+  }
+
+  // 3. Inhibitor respawns (5:00 = 300s)
+  const inhibKills = events.filter((e) => e.EventName === 'InhibKilled');
+  const latestInhibByKey = new Map<string, number>();
+  for (const ev of inhibKills) {
+    const key = ev.TurretKilled ?? `inhib_${ev.EventID}`;
+    latestInhibByKey.set(key, ev.EventTime);
+  }
+  for (const [key, killTime] of latestInhibByKey.entries()) {
+    const rem = Math.floor(killTime) + 300 - gameTime;
+    if (rem > 0) {
+      const laneTag = key.includes('_L_') ? 'Top' : key.includes('_C_') ? 'Mid' : key.includes('_R_') ? 'Bot' : '';
+      timers.push({
+        id: `inhib_${key}`,
+        label: laneTag ? `Inhib ${laneTag}` : 'Inhibidor',
+        icon: '💎',
+        status: rem <= 45 ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: rem,
+        formattedTime: fmtCountdown(rem),
+        tone: rem <= 45 ? 'warn' : 'ok',
+      });
+    }
+  }
+
+  // 4. Nexus Turret respawns (3:00 = 180s in modern LoL)
+  const nexusTurretKills = events.filter(
+    (e) =>
+      e.EventName === 'TurretKilled' &&
+      typeof e.TurretKilled === 'string' &&
+      /_C_0[12]_/i.test(e.TurretKilled),
+  );
+  const latestNexusByKey = new Map<string, number>();
+  for (const ev of nexusTurretKills) {
+    latestNexusByKey.set(ev.TurretKilled!, ev.EventTime);
+  }
+  for (const [key, killTime] of latestNexusByKey.entries()) {
+    const rem = Math.floor(killTime) + 180 - gameTime;
+    if (rem > 0) {
+      timers.push({
+        id: `nexus_${key}`,
+        label: 'Torre Nexo',
+        icon: '🏰',
+        status: rem <= 30 ? 'SPAWNING_SOON' : 'COUNTDOWN',
+        remainingSec: rem,
+        formattedTime: fmtCountdown(rem),
+        tone: rem <= 30 ? 'warn' : 'ok',
+      });
+    }
+  }
+
+  return { objectiveTimers: timers.slice(0, 5), baronBuff, voiceAlert };
+}
+
 export function buildGameMathSnapshot(
   liveData: LiveGameData,
   patchService: PatchSyncService,
@@ -2080,6 +2299,7 @@ export function buildGameMathSnapshot(
     towerState,
     patchService,
   });
+  const { objectiveTimers, baronBuff, voiceAlert: objectiveVoiceAlert } = computeObjectiveTimers(liveData);
   const tacticalPlan = computeGlanceableTacticalPlan({
     me,
     myRole,
@@ -2099,6 +2319,9 @@ export function buildGameMathSnapshot(
     gankRisk,
     teamGoldDiff: Math.round(teamItemGoldAlly - teamItemGoldEnemy),
   });
+  if (objectiveVoiceAlert && !tacticalPlan.shouldBackNow) {
+    tacticalPlan.voiceCue = objectiveVoiceAlert;
+  }
 
   const recentObjectives = (liveData.events?.Events ?? [])
     .filter((ev) => ['DragonKill', 'BaronKill', 'HeraldKill', 'HordeKill', 'TurretKilled'].includes(ev.EventName))
@@ -2131,6 +2354,8 @@ export function buildGameMathSnapshot(
     towerState,
     dangerAlerts,
     gankRisk,
+    objectiveTimers,
+    baronBuff,
     tacticalPlan,
     skillPlan,
     buildRoute,
@@ -2780,6 +3005,61 @@ export function analyzeDraftComposition(
 
   const opggLocalBuild = opggService?.getChampionBuild(champSelect.localChampionName, myRole) ?? null;
 
+  // Compute Top 3 recommended bans (OP.GG weakCounters of hovered/best personal champ -> high banRate/WR in role)
+  const banCandidates: BanRecommendationEntry[] = [];
+  const addedBanKeys = new Set<string>();
+  const targetForCounters =
+    champSelect.localChampionId > 0 && champSelect.localChampionName !== 'Sin elegir'
+      ? champSelect.localChampionName
+      : bestPersonal?.meta.name ?? bestMeta?.meta.name ?? '';
+  const counterSourceBuild = targetForCounters
+    ? opggService?.getChampionBuild(targetForCounters, myRole) ?? opggLocalBuild
+    : opggLocalBuild;
+
+  for (const counter of counterSourceBuild?.weakCounters ?? []) {
+    const k = normKey(counter.championName);
+    if (unavailableKeys.has(k) || addedBanKeys.has(k)) continue;
+    addedBanKeys.add(k);
+    const laneMeta = opggService?.getChampionLaneMeta(counter.championName, myRole);
+    banCandidates.push({
+      name: counter.championName,
+      iconUrl: patchService.getChampionIconUrl(counter.championName),
+      priority: counter.counterWinRatePct >= 52 ? 'HIGH' : 'MEDIUM',
+      reason: `Counter directo de ${targetForCounters} (${counter.counterWinRatePct}% WR contra ti)`,
+      counterWinRatePct: counter.counterWinRatePct,
+      banRatePct: laneMeta?.banRatePct,
+    });
+  }
+
+  if (banCandidates.length < 3) {
+    const opggRoleList = opggService?.getLaneMeta(myRole) ?? [];
+    const sortedMetaBans =
+      opggRoleList.length > 0
+        ? [...opggRoleList].sort((a, b) => b.banRatePct * 1.5 + b.winRatePct - (a.banRatePct * 1.5 + a.winRatePct))
+        : candidates
+            .map((c) => ({
+              championName: c.name,
+              winRatePct: c.winrateByRole[myRole] ?? 50.5,
+              banRatePct: c.tier === 'S' ? 18 : 8,
+            }))
+            .sort((a, b) => b.banRatePct * 1.5 + b.winRatePct - (a.banRatePct * 1.5 + a.winRatePct));
+
+    for (const entry of sortedMetaBans) {
+      if (banCandidates.length >= 3) break;
+      const k = normKey(entry.championName);
+      if (unavailableKeys.has(k) || addedBanKeys.has(k) || k === normKey(targetForCounters)) continue;
+      addedBanKeys.add(k);
+      banCandidates.push({
+        name: entry.championName,
+        iconUrl: patchService.getChampionIconUrl(entry.championName),
+        priority: entry.winRatePct >= 52 || entry.banRatePct >= 15 ? 'HIGH' : 'MEDIUM',
+        reason: `Amenaza S+ en ${myRole} (${entry.winRatePct}% WR${entry.banRatePct ? ` · ${entry.banRatePct}% Ban` : ''})`,
+        banRatePct: entry.banRatePct,
+      });
+    }
+  }
+  const recommendedBans = banCandidates.slice(0, 3);
+
   const setup = buildChampionRuneAndItemSetup(
     {
       championName: champSelect.localChampionName,
@@ -2788,6 +3068,7 @@ export function analyzeDraftComposition(
       enemyHeavyCc,
       enemyHeavyAp,
       enemyHeavyAd,
+      enemyTankCount,
       opggBuild: opggLocalBuild,
     },
     patchService,
@@ -2811,6 +3092,7 @@ export function analyzeDraftComposition(
     dataSource: opggLocalBuild ? 'OP.GG en vivo' : opggService?.getSourceLabel() ?? 'Base local',
     archetypeLabel: setup.archetypeLabel,
     alerts,
+    recommendedBans,
     teamDamageBalance: { adCount, apCount, tankCount, hardCcCount },
     suggestedChampions,
     recommendedRunePage: setup.runePage,

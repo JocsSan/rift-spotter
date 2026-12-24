@@ -833,3 +833,76 @@ test('GankRiskAssessment tracks Ally Jungler gank window (READY near Top, BUSY_O
   const snapDanger = buildGameMathSnapshot(dangerLaneGame, patchService);
   assert.equal(snapDanger.gankRisk?.allyJungler?.status, 'DANGER_1V2');
 });
+
+test('Quick Wins: recommendedBans prioritizes OP.GG weakCounters, adapts OP.GG runes vs CC/Tanks, and computes objectiveTimers + Baron buff', async () => {
+  const patchService = new PatchSyncService();
+
+  // 1. Recommended Bans in Draft
+  const csDemo = getDemoScenario('champ_select_demo');
+  assert.ok(csDemo.champSelect);
+  const draft = analyzeDraftComposition(csDemo.champSelect, patchService);
+  assert.ok(Array.isArray(draft.recommendedBans));
+  assert.equal(draft.recommendedBans!.length, 3);
+  assert.ok(draft.recommendedBans!.every((b) => b.name && b.reason));
+
+  // 2. OP.GG Rune Page shard & Cut Down adaptation
+  const { buildChampionRuneAndItemSetup } = await import('../engine/runeAndBuildBuilder.js');
+  const setup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Viego',
+      role: 'JUNGLE',
+      enemyHasHighHeal: false,
+      enemyHeavyCc: true,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+      enemyTankCount: 2,
+      opggBuild: {
+        championName: 'Viego',
+        role: 'JUNGLE',
+        source: 'opgg',
+        fetchedAt: new Date().toISOString(),
+        starterIds: [1101, 2003],
+        bootsId: 3047,
+        coreItemIds: [3153, 6610, 3053],
+        fourthItemIds: [6333],
+        fifthItemIds: [3026],
+        runePage: {
+          primaryStyleId: 8000,
+          subStyleId: 8300,
+          selectedPerkIds: [8010, 9111, 9104, 8014, 8304, 8347, 5005, 5008, 5001],
+        },
+        skillOrder: ['Q', 'W', 'E'],
+        summonerSpellIds: [4, 11],
+        weakCounters: [],
+      },
+    },
+    patchService,
+  );
+  assert.equal(setup.runePage.selectedPerkIds[8], 5013, 'Should adapt defensive shard to Tenacity (5013) vs heavy CC');
+  assert.equal(setup.runePage.selectedPerkIds[3], 8017, 'Should swap Coup de Grace (8014) -> Cut Down (8017) vs 2+ tanks');
+  assert.ok(setup.archetypeLabel.includes('+Tenacidad vs CC'));
+
+  // 3. Objective Timers: Dragon 45s warning, Baron buff active holders, Inhib & Nexus turret respawn
+  const { computeObjectiveTimers } = await import('../engine/mathEngine.js');
+  const baseLive = getDemoScenario('jungle_midgame').liveData!;
+  const timerGame: LiveGameData = {
+    ...baseLive,
+    gameData: { ...baseLive.gameData, gameTime: 1300 },
+    events: {
+      Events: [
+        { EventID: 1, EventName: 'DragonKill', EventTime: 1045 }, // next dragon at 1345 -> 45s away!
+        { EventID: 2, EventName: 'BaronKill', EventTime: 1240, KillerName: baseLive.allPlayers[0].summonerName }, // 120s left
+        { EventID: 3, EventName: 'InhibKilled', EventTime: 1100, TurretKilled: 'Turret_T2_L_01_A' }, // 100s left
+        { EventID: 4, EventName: 'TurretKilled', EventTime: 1200, TurretKilled: 'Turret_T2_C_01_A' }, // 80s left
+      ],
+    },
+  };
+  const { objectiveTimers, baronBuff, voiceAlert } = computeObjectiveTimers(timerGame);
+  assert.ok(voiceAlert && voiceAlert.includes('Dragón en 45 segundos'));
+  assert.ok(baronBuff?.active && baronBuff.remainingSec === 120);
+  assert.ok(objectiveTimers.some((t) => t.id === 'dragon' && t.status === 'SPAWNING_SOON'));
+  assert.ok(objectiveTimers.some((t) => t.id === 'baron_buff' && t.status === 'ACTIVE_BUFF'));
+  assert.ok(objectiveTimers.some((t) => t.id.startsWith('inhib_')));
+  assert.ok(objectiveTimers.some((t) => t.id.startsWith('nexus_')));
+});
+

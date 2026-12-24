@@ -400,6 +400,24 @@ export interface BuildRouteStep {
   dynamicTag?: string;
 }
 
+export interface ObjectiveTimerEntry {
+  id: string;
+  label: string;
+  icon: string;
+  status: 'UP' | 'SPAWNING_SOON' | 'COUNTDOWN' | 'ACTIVE_BUFF';
+  remainingSec: number;
+  formattedTime: string;
+  detail?: string;
+  tone: 'warn' | 'primary' | 'ok';
+}
+
+export interface BaronBuffState {
+  active: boolean;
+  remainingSec: number;
+  team: 'ORDER' | 'CHAOS' | 'UNKNOWN';
+  holders: string[];
+}
+
 export interface GameMathSnapshot {
   patchVersion: string;
   dataSource?: string;gameTimeSec: number;
@@ -425,6 +443,8 @@ export interface GameMathSnapshot {
   towerState: TowerStateSummary;
   dangerAlerts: DangerAlertCard[];
   gankRisk?: GankRiskAssessment;
+  objectiveTimers?: ObjectiveTimerEntry[];
+  baronBuff?: BaronBuffState | null;
   tacticalPlan: GlanceableTacticalPlan;
   skillPlan: SkillOrderPlan;
   buildRoute: BuildRouteStep[];
@@ -477,11 +497,21 @@ export interface DraftSuggestionEntry {
   reason: string;
 }
 
+export interface BanRecommendationEntry {
+  name: string;
+  iconUrl: string;
+  priority: 'HIGH' | 'MEDIUM';
+  reason: string;
+  counterWinRatePct?: number;
+  banRatePct?: number;
+}
+
 export interface DraftRecommendation {
   localChampionIconUrl?: string;
   dataSource?: string;
   archetypeLabel?: string;
   alerts: string[];
+  recommendedBans?: BanRecommendationEntry[];
   teamDamageBalance: {
     adCount: number;
     apCount: number;
