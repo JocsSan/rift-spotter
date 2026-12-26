@@ -13,6 +13,7 @@ export interface PlayerChampionPersonalStats {
   recentWins: number;
   recentWinratePct: number | null;
   avgKda: string | null;
+  riftGames?: number;
 }
 
 export interface AccountMacroMetrics {
@@ -91,6 +92,7 @@ function normKey(name: string): string {
 }
 
 const VALID_PVP_MODES = new Set(['CLASSIC', 'SWIFTPLAY', 'ARAM', 'KIWI', 'CHERRY']);
+const RIFT_MODES = new Set(['CLASSIC', 'SWIFTPLAY']);
 
 export class PlayerStatsSyncService {
   private readonly cachePath = path.join(config.dataDir, 'player-stats.json');
@@ -155,7 +157,8 @@ export class PlayerStatsSyncService {
         ),
       );
 
-      const recentAgg = new Map<number, { games: number; wins: number; k: number; d: number; a: number }>();
+      const srAgg = new Map<number, { games: number; wins: number; k: number; d: number; a: number }>();
+      const funAgg = new Map<number, { games: number; wins: number; k: number; d: number; a: number }>();
       const seenGameCount = new Set<string>();
       let macroGames = 0;
       let macroWins = 0;
@@ -182,13 +185,14 @@ export class PlayerStatsSyncService {
           if (seenGameCount.has(dedupKey)) continue;
           seenGameCount.add(dedupKey);
 
-          const cur = recentAgg.get(p.championId) ?? { games: 0, wins: 0, k: 0, d: 0, a: 0 };
+          const targetMap = RIFT_MODES.has(mode) ? srAgg : funAgg;
+          const cur = targetMap.get(p.championId) ?? { games: 0, wins: 0, k: 0, d: 0, a: 0 };
           cur.games += 1;
           if (p.stats?.win) cur.wins += 1;
           cur.k += p.stats?.kills ?? 0;
           cur.d += p.stats?.deaths ?? 0;
           cur.a += p.stats?.assists ?? 0;
-          recentAgg.set(p.championId, cur);
+          targetMap.set(p.championId, cur);
 
           const durMin = Math.max(5, (g.gameDuration ?? 1800) / 60);
           const csTotal = (p.stats?.totalMinionsKilled ?? 0) + (p.stats?.neutralMinionsKilled ?? 0);
@@ -234,7 +238,8 @@ export class PlayerStatsSyncService {
       const championsMap: Record<string, PlayerChampionPersonalStats> = {};
       const allIds = new Set<number>([
         ...masteries.map((m) => m.championId),
-        ...Array.from(recentAgg.keys()),
+        ...Array.from(srAgg.keys()),
+        ...Array.from(funAgg.keys()),
       ]);
 
       const masteryById = new Map(masteries.map((m) => [m.championId, m]));
@@ -244,9 +249,13 @@ export class PlayerStatsSyncService {
         if (!champ) continue;
 
         const m = masteryById.get(champId);
-        const rec = recentAgg.get(champId);
+        const srRec = srAgg.get(champId);
+        const funRec = funAgg.get(champId);
+        // Prefer Summoner's Rift stats so ARAM/Arena never pollute ranked/draft winrates
+        const rec = srRec && srRec.games > 0 ? srRec : funRec;
         const games = rec?.games ?? 0;
         const wins = rec?.wins ?? 0;
+        const riftGames = srRec?.games ?? 0;
 
         if ((m?.championPoints ?? 0) < 1500 && games === 0) continue;
 
@@ -265,6 +274,7 @@ export class PlayerStatsSyncService {
           recentWins: wins,
           recentWinratePct: winratePct,
           avgKda,
+          riftGames,
         };
       }
 

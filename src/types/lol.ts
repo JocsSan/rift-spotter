@@ -545,11 +545,18 @@ export interface DraftFactorBreakdown {
 export interface DraftSuggestionEntry {
   name: string;
   iconUrl: string;
-  category: 'PERSONAL_BEST' | 'META_BEST' | 'POOL_ALT' | 'POOL_WARNING';
+  category: 'PERSONAL_BEST' | 'META_BEST' | 'COUNTER_PICK' | 'POOL_ALT' | 'POOL_WARNING';
   categoryLabel: string;
   tier: string;
   badgeText: string;
   metaWinratePct: number;
+  pickRatePct?: number;
+  banRatePct?: number;
+  metaOpScore?: number;
+  countersEnemyName?: string;
+  counterMatchupWrPct?: number;
+  counteredByEnemyName?: string;
+  isPinnedComfort?: boolean;
   fitScorePct: number;
   estimatedWinProbPct?: number;
   factorBreakdown?: DraftFactorBreakdown[];
@@ -572,6 +579,11 @@ export interface DraftRecommendation {
   localChampionIconUrl?: string;
   dataSource?: string;
   archetypeLabel?: string;
+  likelyLaneEnemy?: {
+    championName: string;
+    iconUrl: string;
+    isFlex: boolean;
+  } | null;
   alerts: string[];
   recommendedBans?: BanRecommendationEntry[];
   teamScalingCurve?: {
@@ -627,6 +639,7 @@ export interface AppStatePayload {
   demoScenario: string | null;
   autoApplySetup: boolean;
   autoApplySpells: boolean;
+  allowManualLcuHover?: boolean;
   manualRoleOverride?: RoleOverride;
   autoSetupStatus: AutoSetupStatus | null;
   champSelect: LcuChampSelectState | null;
@@ -646,6 +659,10 @@ export interface HomeChampionCard {
   roles: Role[];
   tier: 'S+' | 'S' | 'A' | 'B';
   metaWinratePct: number;
+  pickRatePct?: number;
+  banRatePct?: number;
+  metaOpScore?: number;
+  isPinned?: boolean;
   damageProfile: DamageProfile;
   tags: string[];
   youPlay: boolean;
@@ -672,10 +689,12 @@ export interface HomeDashboardData {
 export interface UserProfile {
   mainRoles: Role[];
   championPool: Record<string, string[]>;
+  poolCustomizedRoles?: string[];
   autoVoiceOnBase: boolean;
   ttsVoice?: string;
   autoApplySetup?: boolean;
   autoApplySpells?: boolean;
+  allowManualLcuHover?: boolean;
   recentHistory: Array<{
     date: string;
     champion: string;

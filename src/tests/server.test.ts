@@ -468,3 +468,96 @@ test('Server inherits LCU role into IN_GAME on Auto and re-syncs shop item set w
     await server.stop();
   }
 });
+
+test('POST /api/profile/pool/toggle, /api/lcu/preselect-setup (Riot-safe), and /api/lcu/hover (opt-in, completed: false)', async () => {
+  const patchService = new PatchSyncService();
+  patchService.syncPatch = async () => ({ version: patchService.getPatchVersion(), source: 'fallback' });
+
+  const calls: Array<{ path: string; method?: string; body?: unknown }> = [];
+  const lcuConnector = new LcuConnectorService(patchService, {
+    forceConnected: true,
+    customRequester: async <T>(p: string, method?: string, body?: unknown): Promise<T> => {
+      calls.push({ path: p, method, body });
+      if (p === '/lol-champ-select/v1/session') {
+        return {
+          localPlayerCellId: 1,
+          actions: [[{ id: 42, actorCellId: 1, type: 'pick', championId: 0, completed: false, isInProgress: true }]],
+          myTeam: [{ cellId: 1, championId: 0, assignedPosition: 'TOP', spell1Id: 4, spell2Id: 12 }],
+          theirTeam: [],
+        } as T;
+      }
+      if (p === '/lol-perks/v1/pages') return [] as T;
+      if (p === '/lol-summoner/v1/current-summoner') return { summonerId: 123, puuid: 'p1' } as T;
+      if (p.startsWith('/lol-item-sets/v1/item-sets/')) return { accountId: 123, itemSets: [] } as T;
+      return { id: 99 } as T;
+    },
+  });
+  lcuConnector.start = () => {};
+  lcuConnector.stop = () => {};
+
+  const server = createCopilotServer({
+    patchService,
+    lcuConnector,
+    aiOrchestrator: new AiOrchestratorService(patchService, { geminiApiKey: '', ollamaUrl: '' }),
+    port: 0,
+  });
+
+  const port = await server.start(false);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    // 1. Toggle champion in pool
+    const toggleRes = await fetch(`${baseUrl}/api/profile/pool/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'TOP', championName: 'Ornn' }),
+    });
+    assert.equal(toggleRes.status, 200);
+    const toggleData = (await toggleRes.json()) as { ok: boolean; customRoles: string[] };
+    assert.equal(toggleData.ok, true);
+    assert.ok(toggleData.customRoles.includes('TOP'));
+
+    // 2. Riot-safe preselect-setup must NOT touch /session/actions
+    calls.length = 0;
+    const preRes = await fetch(`${baseUrl}/api/lcu/preselect-setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ championName: 'Garen', role: 'TOP' }),
+    });
+    assert.equal(preRes.status, 200);
+    const preData = (await preRes.json()) as { ok: boolean };
+    assert.equal(preData.ok, true);
+    assert.equal(calls.some((c) => c.path.includes('/session/actions')), false, 'preselect-setup must NEVER call /session/actions');
+
+    // 3. Hover endpoint blocked (403) while allowManualLcuHover is false (default)
+    await fetch(`${baseUrl}/api/settings/autopilot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allowManualLcuHover: false }),
+    });
+    const blockedRes = await fetch(`${baseUrl}/api/lcu/hover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ championName: 'Garen' }),
+    });
+    assert.equal(blockedRes.status, 403);
+
+    // 4. When explicitly enabled, hover sends completed: false (NEVER auto-locks!)
+    await fetch(`${baseUrl}/api/settings/autopilot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allowManualLcuHover: true }),
+    });
+    calls.length = 0;
+    const hoverRes = await fetch(`${baseUrl}/api/lcu/hover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ championName: 'Garen' }),
+    });
+    assert.equal(hoverRes.status, 200);
+    const actionPatch = calls.find((c) => c.path === '/lol-champ-select/v1/session/actions/42' && c.method === 'PATCH');
+    assert.ok(actionPatch, 'Expected PATCH to local pick action');
+    assert.equal((actionPatch.body as { completed?: boolean }).completed, false, 'Hover must ALWAYS set completed: false');
+  } finally {
+    await server.stop();
+  }
+});

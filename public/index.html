@@ -242,7 +242,9 @@
 
           <section class="border-t border-linea pt-3 md:border-0 md:pt-0">
             <h2 id="csSuggestionsTitle" class="text-[17px] font-bold">Tus mejores opciones</h2>
+            <div id="csLikelyEnemyBanner" class="mt-1.5 hidden flex items-center gap-2 rounded-md border border-peligro/40 bg-panel px-2.5 py-1.5 text-xs text-suave"></div>
             <div id="csSuggestions" role="radiogroup" aria-label="Campeón" class="mt-2 space-y-1.5"></div>
+            <p class="mt-1.5 text-[11px] text-suave">Toca cualquier opción para pre-cargar sus runas, hechizos y tienda (100% seguro, sin auto-lock).</p>
           </section>
 
           <section class="space-y-2 border-t border-linea pt-3 md:col-span-2">
@@ -261,6 +263,7 @@
                   <div class="mt-2 flex flex-wrap gap-2">
                     <button id="toggleAutoSetupBtn" class="btn btn-sm" type="button">Runas: ON</button>
                     <button id="toggleAutoSpellsBtn" class="btn btn-sm" type="button">Hechizos: ON</button>
+                    <button id="toggleManualHoverBtn" class="btn btn-sm" type="button" title="Opcional: muestra botón de Hover manual (completed: false, nunca auto-lock)">Hover manual: OFF</button>
                     <button id="manualSyncSetupBtn" class="btn btn-sm" type="button" title="Forzar recarga">↻ Forzar</button>
                   </div>
                 </div>
@@ -275,6 +278,7 @@
       </main>
 
       <footer class="shrink-0 border-t border-linea bg-panel p-3">
+        <p id="csActionFeedback" class="mx-auto mb-2 hidden max-w-md rounded-md border border-acento/40 bg-fondo px-3 py-1.5 text-center text-xs font-semibold text-acento"></p>
         <button id="selectApplyBtn" type="button" class="mx-auto flex h-12 w-full max-w-md items-center justify-center gap-2 rounded-lg bg-acento text-base font-bold text-fondo transition-transform duration-150 ease-out active:scale-[0.98]">
           <i data-lucide="check" width="19" height="19" stroke-width="3" aria-hidden="true"></i> <span id="selectApplyLabel">Aplicar runas y build en LoL</span>
         </button>
@@ -488,7 +492,7 @@
     </section>
 
     <!-- Hidden legacy container kept for the visual flow/voice hooks -->
-    <script src="/app.js?v=45"></script>
+    <script src="/app.js?v=46"></script>
     <script>
       // Icons are rendered by Lucide; re-run after dynamic updates (see app.js refreshIcons()).
       window.addEventListener('load', () => window.lucide?.createIcons());

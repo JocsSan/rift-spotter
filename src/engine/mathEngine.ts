@@ -47,6 +47,7 @@ import type {
   TacticalFlowStep,
   ThreatAnalysis,
   TowerStateSummary,
+  UserProfile,
 } from '../types/lol.js';
 import {
   buildChampionRuneAndItemSetup,
@@ -3877,11 +3878,136 @@ export function buildDeterministicFallbackAdvice(
   };
 }
 
+export function computeMetaOpScore(input: {
+  winRatePct: number;
+  pickRatePct: number;
+  banRatePct: number;
+  opggTier?: number;
+}): number {
+  const sampleConfidence = Math.min(1, Math.max(0.35, input.pickRatePct / 2.2));
+  const wrImpact = (input.winRatePct - 50) * 6.5 * sampleConfidence;
+  const pickImpact =
+    input.winRatePct >= 49.8 ? Math.min(14, input.pickRatePct * 0.72) : Math.min(4, input.pickRatePct * 0.2);
+  const banImpact =
+    input.winRatePct >= 49.5 ? Math.min(16, input.banRatePct * 0.45) : Math.min(5, input.banRatePct * 0.15);
+  const tierBonus = input.opggTier === 0 ? 10 : input.opggTier === 1 ? 6 : input.opggTier === 2 ? 2 : 0;
+  return Math.max(15, Math.min(100, Math.round(50 + wrImpact + pickImpact + banImpact + tierBonus)));
+}
+
+export function buildEffectiveChampionPool(
+  profile: UserProfile | undefined,
+  playerStats: PlayerStatsSyncService | undefined,
+  patchService: PatchSyncService,
+  opggService?: OpggMetaService,
+): Record<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY', string[]> {
+  const roles: Array<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY'> = [
+    'TOP',
+    'JUNGLE',
+    'MIDDLE',
+    'BOTTOM',
+    'UTILITY',
+  ];
+  const customized = new Set(profile?.poolCustomizedRoles ?? []);
+  const snap = playerStats?.getSnapshot() ?? null;
+  const result = {} as Record<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY', string[]>;
+
+  for (const role of roles) {
+    if (customized.has(role)) {
+      result[role] = (profile?.championPool?.[role] ?? []).filter(Boolean);
+      continue;
+    }
+
+    if (snap && Object.keys(snap.champions).length > 0) {
+      const candidates: Array<{ name: string; score: number }> = [];
+      for (const p of Object.values(snap.champions)) {
+        const games = p.riftGames ?? p.recentGames;
+        if (p.masteryPoints < 8000 && games < 2) continue;
+
+        const opggLane = opggService?.getChampionLaneMeta(p.championName, role);
+        const meta = getMetaChampion(p.championName);
+        const tags = patchService.getChampionTags(p.championName);
+        const playsRole =
+          Boolean(opggLane && opggLane.pickRatePct >= 1.2) ||
+          Boolean(meta?.roles.includes(role)) ||
+          tags.roles.includes(role);
+        if (!playsRole) continue;
+
+        const score = games * 18000 + p.masteryPoints;
+        candidates.push({ name: p.championName, score });
+      }
+      if (candidates.length > 0) {
+        result[role] = candidates
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 5)
+          .map((c) => c.name);
+        continue;
+      }
+    }
+
+    result[role] = (profile?.championPool?.[role] ?? []).filter(Boolean);
+  }
+
+  return result;
+}
+
+export function inferEnemyDraftLaneRival(
+  champSelect: LcuChampSelectState,
+  myRole: Role,
+  patchService: PatchSyncService,
+  opggService?: OpggMetaService,
+): { championName: string; iconUrl: string; isFlex: boolean } | null {
+  if (myRole === 'UNKNOWN') return null;
+
+  let best: { championName: string; iconUrl: string; isFlex: boolean; affinity: number } | null = null;
+  for (const slot of champSelect.theirTeam) {
+    if (slot.championId <= 0 || !slot.championName || slot.championName === 'Sin elegir') continue;
+    const name = slot.championName;
+    const opggEntry = opggService?.getChampionLaneMeta(name, myRole);
+    const meta = getMetaChampion(name);
+    const tags = patchService.getChampionTags(name);
+
+    const roleSet = new Set<Role>([...(meta?.roles ?? []), ...tags.roles]);
+    if (opggService?.isLiveMetaLoaded()) {
+      for (const r of ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'] as const) {
+        const e = opggService.getChampionLaneMeta(name, r);
+        if (e && e.pickRatePct >= 1.5) roleSet.add(r);
+      }
+    }
+
+    let affinity = 0;
+    if (opggEntry && opggEntry.pickRatePct >= 1.5) {
+      affinity = 100 + opggEntry.pickRatePct * 3;
+    } else if (meta?.roles[0] === myRole) {
+      affinity = 85;
+    } else if (meta?.roles.includes(myRole)) {
+      affinity = 65;
+    } else if (tags.roles[0] === myRole) {
+      affinity = 55;
+    } else if (tags.roles.includes(myRole)) {
+      affinity = 40;
+    }
+
+    if (affinity <= 0) continue;
+    const isFlex = roleSet.size >= 2;
+    if (!best || affinity > best.affinity) {
+      best = {
+        championName: name,
+        iconUrl: patchService.getChampionIconUrl(name),
+        isFlex,
+        affinity,
+      };
+    }
+  }
+
+  return best ? { championName: best.championName, iconUrl: best.iconUrl, isFlex: best.isFlex } : null;
+}
+
 export function analyzeDraftComposition(
   champSelect: LcuChampSelectState,
   patchService: PatchSyncService,
   playerStats?: PlayerStatsSyncService,
   opggService?: OpggMetaService,
+  userProfile?: UserProfile,
 ): DraftRecommendation {
   let adCount = 0;
   let apCount = 0;
@@ -3968,11 +4094,93 @@ export function analyzeDraftComposition(
     alerts.push('🩸 Rival con alta curación: contempla Cortacuras (800g) temprano.');
   }
 
-  // Evaluate all candidate champions for this role using Meta WR% + Team Synergy% + Player Personal Stats!
-  const rolePool = getMetaChampionsForRole(myRole);
-  const candidates = (rolePool.length > 0 ? rolePool : META_CHAMPIONS).filter(
-    (c) => !unavailableKeys.has(c.key) && !unavailableKeys.has(normKey(c.name)),
+  // Evaluate FULL candidate universe: live OP.GG lane meta + effective champion pool + played champs + static fallback!
+  const effectivePool = buildEffectiveChampionPool(userProfile, playerStats, patchService, opggService);
+  const pinnedKeys = new Set(
+    (effectivePool[myRole] ?? []).map((n) => normKey(n)),
   );
+  const isCustomRole = Boolean(userProfile?.poolCustomizedRoles?.includes(myRole));
+
+  interface UnifiedDraftCandidate {
+    key: string;
+    name: string;
+    damageProfile: 'AD' | 'AP' | 'HYBRID' | 'UTILITY' | 'TANK';
+    isTank: boolean;
+    hasHardCC: boolean;
+    roles: Role[];
+    tier: 'S+' | 'S' | 'A' | 'B';
+    winRatePct: number;
+    pickRatePct: number;
+    banRatePct: number;
+    opggTier: number;
+    metaOpScore: number;
+    isPinnedComfort: boolean;
+    scaling: 'EARLY' | 'MID' | 'LATE';
+  }
+
+  const candidateMap = new Map<string, UnifiedDraftCandidate>();
+  const upsertCandidate = (name: string) => {
+    const key = normKey(name);
+    if (!key || unavailableKeys.has(key) || candidateMap.has(key)) return;
+
+    const meta = getMetaChampion(name);
+    const opggEntry = opggService?.getChampionLaneMeta(name, myRole);
+    const tags = patchService.getChampionTags(name);
+    const winRatePct =
+      opggEntry?.winRatePct ?? meta?.winrateByRole[myRole] ?? (meta ? Object.values(meta.winrateByRole)[0] : undefined) ?? 50.2;
+    const pickRatePct = opggEntry?.pickRatePct ?? (meta?.tier === 'S' ? 8.5 : meta?.tier === 'A' ? 5.0 : 2.5);
+    const banRatePct = opggEntry?.banRatePct ?? (meta?.tier === 'S' ? 12.0 : 4.0);
+    const opggTier = opggEntry?.opggTier ?? (meta?.tier === 'S' ? 1 : meta?.tier === 'A' ? 2 : 3);
+    const tier: 'S+' | 'S' | 'A' | 'B' = opggEntry?.tier ?? computeTierFromWr(winRatePct, meta?.tier);
+    const metaOpScore = computeMetaOpScore({ winRatePct, pickRatePct, banRatePct, opggTier });
+
+    candidateMap.set(key, {
+      key,
+      name: opggEntry?.championName ?? meta?.name ?? tags.name ?? name,
+      damageProfile: meta?.damageProfile ?? tags.damageProfile,
+      isTank: meta?.isTank ?? tags.isTank,
+      hasHardCC: meta?.hasHardCC ?? tags.hasHardCC,
+      roles: meta?.roles ?? (tags.roles.length > 0 ? tags.roles : [myRole]),
+      tier,
+      winRatePct,
+      pickRatePct,
+      banRatePct,
+      opggTier,
+      metaOpScore,
+      isPinnedComfort: isCustomRole ? pinnedKeys.has(key) : false,
+      scaling: tags.scaling,
+    });
+  };
+
+  // 1. Live OP.GG lane meta (all champions in role — removes the 63-champ ceiling!)
+  if (opggService) {
+    for (const entry of opggService.getLaneMeta(myRole)) {
+      upsertCandidate(entry.championName);
+    }
+  }
+  // 2. Effective champion pool for this role
+  for (const name of effectivePool[myRole] ?? []) {
+    upsertCandidate(name);
+  }
+  // 3. Static meta fallback for this role
+  const rolePool = getMetaChampionsForRole(myRole);
+  for (const c of rolePool.length > 0 ? rolePool : META_CHAMPIONS) {
+    upsertCandidate(c.name);
+  }
+  // 4. User's played champions that plausibly fit this role
+  const accountSnap = playerStats?.getSnapshot();
+  if (accountSnap) {
+    for (const p of Object.values(accountSnap.champions)) {
+      if (p.masteryPoints < 6000 && p.recentGames < 1) continue;
+      const meta = getMetaChampion(p.championName);
+      const tags = patchService.getChampionTags(p.championName);
+      if (meta?.roles.includes(myRole) || tags.roles.includes(myRole)) {
+        upsertCandidate(p.championName);
+      }
+    }
+  }
+
+  const candidates = Array.from(candidateMap.values());
 
   const alliesWithoutMe = champSelect.myTeam.filter((s) => !s.isLocalPlayer && s.championId > 0);
   const teamNeedsAp = alliesWithoutMe.length >= 2 && apCount === 0;
@@ -3985,9 +4193,21 @@ export function analyzeDraftComposition(
     .map((s) => s.championName);
   const enemyVisibleKeySet = new Set(enemyVisibleNames.map((n) => normKey(n)));
 
+  const likelyLaneEnemy = inferEnemyDraftLaneRival(champSelect, myRole, patchService, opggService);
+  const enemyBuild = likelyLaneEnemy ? opggService?.getChampionBuild(likelyLaneEnemy.championName, myRole) ?? null : null;
+  const enemyWeakCounterMap = new Map<string, number>();
+  for (const wc of enemyBuild?.weakCounters ?? []) {
+    enemyWeakCounterMap.set(normKey(wc.championName), wc.counterWinRatePct);
+  }
+  const enemyStrongCounterMap = new Map<string, number>();
+  for (const sc of enemyBuild?.strongCounters ?? []) {
+    // In OP.GG strong_counters, myWinRatePct is the ENEMY's winrate against the listed champion
+    const enemyWrVsCand = sc.myWinRatePct > 0 ? sc.myWinRatePct : 100 - sc.counterWinRatePct;
+    enemyStrongCounterMap.set(normKey(sc.championName), enemyWrVsCand);
+  }
+
   const evaluated = candidates.map((meta) => {
-    const opggEntry = opggService?.getChampionLaneMeta(meta.name, myRole);
-    const metaWr = opggEntry?.winRatePct ?? meta.winrateByRole[myRole] ?? Object.values(meta.winrateByRole)[0] ?? 50.5;
+    const metaWr = meta.winRatePct;
     const personal = playerStats?.getChampionPersonalStats(meta.name);
     const candBuild = opggService?.getChampionBuild(meta.name, myRole);
 
@@ -4020,29 +4240,79 @@ export function analyzeDraftComposition(
       fitReasons.push('añade CC duro');
       factors.push({ label: 'Aporta CC duro', deltaPct: 1.1 });
     }
-    if (enemyTankCount >= 2 && (meta.key === 'urgot' || meta.key === 'mordekaiser' || meta.key === 'viego' || meta.key === 'brand' || meta.key === 'gwen')) {
+    if (
+      enemyTankCount >= 2 &&
+      (meta.key === 'urgot' ||
+        meta.key === 'mordekaiser' ||
+        meta.key === 'viego' ||
+        meta.key === 'brand' ||
+        meta.key === 'gwen' ||
+        meta.key === 'vayne' ||
+        meta.key === 'kogmaw')
+    ) {
       fit += 9;
       fitReasons.push('fuerte derritiendo tanques');
       factors.push({ label: 'Anti-Tanques', deltaPct: 1.4 });
     }
 
-    // Real OP.GG counter check against visible enemy team
-    for (const wc of candBuild?.weakCounters ?? []) {
-      if (enemyVisibleKeySet.has(normKey(wc.championName))) {
-        const penalty = wc.counterWinRatePct >= 53 ? -3.0 : -2.0;
-        fit -= 12;
-        fitReasons.push(`countereado por ${wc.championName}`);
-        factors.push({ label: `Counter: ${wc.championName}`, deltaPct: penalty });
-        break;
+    // Offensive counter check against likely direct lane enemy (OP.GG enemy weak_counters or candidate strong_counters)
+    let countersEnemyName: string | undefined;
+    let counterMatchupWrPct: number | undefined;
+    if (likelyLaneEnemy) {
+      const fromEnemyWeak = enemyWeakCounterMap.get(meta.key);
+      if (fromEnemyWeak && fromEnemyWeak >= 51.0) {
+        countersEnemyName = likelyLaneEnemy.championName;
+        counterMatchupWrPct = fromEnemyWeak;
+      } else {
+        const fromCandStrong = (candBuild?.strongCounters ?? []).find(
+          (sc) => normKey(sc.championName) === normKey(likelyLaneEnemy.championName) && sc.myWinRatePct >= 51.0,
+        );
+        if (fromCandStrong) {
+          countersEnemyName = likelyLaneEnemy.championName;
+          counterMatchupWrPct = fromCandStrong.myWinRatePct;
+        }
+      }
+      if (countersEnemyName && counterMatchupWrPct) {
+        fit += counterMatchupWrPct >= 53 ? 18 : 13;
+        fitReasons.unshift(`counter de ${countersEnemyName} (${counterMatchupWrPct}% WR)`);
+        factors.push({
+          label: `Counter vs ${countersEnemyName}`,
+          deltaPct: counterMatchupWrPct >= 53 ? 3.4 : 2.4,
+        });
       }
     }
 
+    // Defensive counter check against visible enemy team (enemy strong_counters or candidate weak_counters)
+    let counteredByEnemyName: string | undefined;
+    let counteredByWrPct = 0;
+    if (likelyLaneEnemy) {
+      const fromEnemyStrong = enemyStrongCounterMap.get(meta.key);
+      if (fromEnemyStrong && fromEnemyStrong >= 51.5) {
+        counteredByEnemyName = likelyLaneEnemy.championName;
+        counteredByWrPct = fromEnemyStrong;
+      }
+    }
+    if (!counteredByEnemyName) {
+      for (const wc of candBuild?.weakCounters ?? []) {
+        if (enemyVisibleKeySet.has(normKey(wc.championName))) {
+          counteredByEnemyName = wc.championName;
+          counteredByWrPct = wc.counterWinRatePct;
+          break;
+        }
+      }
+    }
+    if (counteredByEnemyName) {
+      const penalty = counteredByWrPct >= 53 ? -3.5 : -2.5;
+      fit -= 14;
+      fitReasons.push(`countereado por ${counteredByEnemyName}`);
+      factors.push({ label: `Counter: ${counteredByEnemyName}`, deltaPct: penalty });
+    }
+
     // Scaling balance check
-    const candTags = patchService.getChampionTags(meta.name);
-    if (lateCount === 0 && candTags.scaling === 'LATE') {
+    if (lateCount === 0 && meta.scaling === 'LATE') {
       fit += 5;
       factors.push({ label: 'Escalado Late', deltaPct: 0.9 });
-    } else if (earlyCount === 0 && candTags.scaling === 'EARLY') {
+    } else if (earlyCount === 0 && meta.scaling === 'EARLY') {
       fit += 4;
       factors.push({ label: 'Presión Early', deltaPct: 0.7 });
     }
@@ -4050,11 +4320,11 @@ export function analyzeDraftComposition(
     fit += Math.round((metaWr - 50) * 4);
     const fitScorePct = Math.max(38, Math.min(98, fit));
 
-    const playedExperience = (personal?.masteryPoints ?? 0) >= 6000 || (personal?.recentGames ?? 0) >= 1;
+    const playedExperience = meta.isPinnedComfort || (personal?.masteryPoints ?? 0) >= 6000 || (personal?.recentGames ?? 0) >= 1;
     const personalWr = personal?.recentWinratePct ?? null;
     const recentGames = personal?.recentGames ?? 0;
 
-    let personalSummary = 'Sin partidas registradas en tu cuenta';
+    let personalSummary = meta.isPinnedComfort ? 'Fijado en tu Pool' : 'Sin partidas registradas en tu cuenta';
     if (personal) {
       const parts: string[] = [];
       if (personal.masteryLevel > 0) {
@@ -4066,10 +4336,12 @@ export function analyzeDraftComposition(
       if (parts.length > 0) personalSummary = parts.join(' · ');
     }
 
-    const comfortBonus = personal
-      ? Math.min(22, Math.log10(Math.max(10, personal.masteryPoints)) * 4) +
-        (personalWr !== null && recentGames >= 2 ? (personalWr - 50) * 0.25 : 0)
-      : 0;
+    const comfortBonus =
+      (meta.isPinnedComfort ? 14 : 0) +
+      (personal
+        ? Math.min(22, Math.log10(Math.max(10, personal.masteryPoints)) * 4) +
+          (personalWr !== null && recentGames >= 2 ? (personalWr - 50) * 0.25 : 0)
+        : 0);
 
     if (personal && personal.masteryLevel >= 5) {
       factors.push({ label: `Confort M${personal.masteryLevel}`, deltaPct: 1.4 });
@@ -4082,11 +4354,15 @@ export function analyzeDraftComposition(
     }
 
     const deltaSum = factors.reduce((acc, f) => acc + f.deltaPct, 0);
-    const estimatedWinProbPct = Number(Math.max(42, Math.min(64, metaWr + deltaSum)).toFixed(1));
+    const estimatedWinProbPct = Number(Math.max(42, Math.min(66, metaWr + deltaSum)).toFixed(1));
 
+    const isHardCountered = Boolean(counteredByEnemyName && counteredByWrPct >= 53);
     const isRiskyPersonal =
       playedExperience &&
-      ((recentGames >= 2 && personalWr !== null && personalWr < 45) || metaWr < 49.5 || fitScorePct <= 56);
+      (isHardCountered ||
+        (recentGames >= 2 && personalWr !== null && personalWr < 45) ||
+        metaWr < 49.5 ||
+        fitScorePct <= 56);
 
     return {
       meta,
@@ -4101,13 +4377,22 @@ export function analyzeDraftComposition(
       recentGames,
       personalSummary,
       isRiskyPersonal,
-      combinedPersonalMetaScore: fitScorePct + (metaWr - 50) * 5 + comfortBonus,
-      pureMetaScore: fitScorePct + (metaWr - 50) * 8,
+      isHardCountered,
+      countersEnemyName,
+      counterMatchupWrPct,
+      counteredByEnemyName,
+      counteredByWrPct,
+      combinedPersonalMetaScore: fitScorePct + meta.metaOpScore * 0.5 + comfortBonus,
+      pureMetaScore: meta.metaOpScore * 1.15 + fitScorePct * 0.75,
     };
   });
 
   const buildPickTags = (e: (typeof evaluated)[number], isWarning = false): string[] => {
     const tags: string[] = [];
+    if (e.countersEnemyName && e.counterMatchupWrPct) {
+      tags.push(`🎯 ${e.counterMatchupWrPct}% vs ${e.countersEnemyName}`);
+    }
+    if (e.meta.isPinnedComfort) tags.push('⭐ Tu Pool');
     if (e.meta.isTank) tags.push('🛡️ Frontline');
     if (e.meta.damageProfile === 'AP') tags.push('✨ Daño AP');
     else if (e.meta.damageProfile === 'AD') tags.push('⚔️ Daño AD');
@@ -4116,7 +4401,8 @@ export function analyzeDraftComposition(
     if (e.fitReasons.some((r) => r.includes('tanques'))) tags.push('🔥 Anti-Tanques');
 
     if (isWarning) {
-      if (e.recentGames >= 2 && e.personalWr !== null && e.personalWr < 45) {
+      if (e.counteredByEnemyName) tags.push(`⚠️ Counter: ${e.counteredByEnemyName}`);
+      else if (e.recentGames >= 2 && e.personalWr !== null && e.personalWr < 45) {
         tags.push(`⚠️ Tú: ${e.personalWr}% WR`);
       } else if (e.metaWr < 50) {
         tags.push('⚠️ WR bajo');
@@ -4133,10 +4419,41 @@ export function analyzeDraftComposition(
     return tags.slice(0, 4);
   };
 
+  const toSuggestion = (
+    e: (typeof evaluated)[number],
+    category: DraftSuggestionEntry['category'],
+    categoryLabel: string,
+    badgeText: string,
+    shortWhy: string,
+    reason: string,
+  ): DraftSuggestionEntry => ({
+    name: e.meta.name,
+    iconUrl: patchService.getChampionIconUrl(e.meta.name),
+    category,
+    categoryLabel,
+    tier: e.meta.tier,
+    badgeText,
+    metaWinratePct: e.metaWr,
+    pickRatePct: e.meta.pickRatePct,
+    banRatePct: e.meta.banRatePct,
+    metaOpScore: e.meta.metaOpScore,
+    countersEnemyName: e.countersEnemyName,
+    counterMatchupWrPct: e.counterMatchupWrPct,
+    counteredByEnemyName: e.counteredByEnemyName,
+    isPinnedComfort: e.meta.isPinnedComfort,
+    fitScorePct: e.fitScorePct,
+    estimatedWinProbPct: e.estimatedWinProbPct,
+    factorBreakdown: e.factors,
+    personalSummary: e.personalSummary,
+    tags: buildPickTags(e, category === 'POOL_WARNING'),
+    shortWhy,
+    reason,
+  });
+
   const chosenNames = new Set<string>();
   const suggestedChampions: DraftSuggestionEntry[] = [];
 
-  // 1. PERSONAL_BEST: Champion the user actually plays and handles well + good meta/comp fit!
+  // 1. PERSONAL_BEST: Champion the user plays/pinned + good meta/comp fit (crowned CONFORT + COUNTER if it beats lane rival!)
   const bestPersonal = [...evaluated]
     .filter((e) => e.playedExperience && !e.isRiskyPersonal)
     .sort((a, b) => b.combinedPersonalMetaScore - a.combinedPersonalMetaScore)[0];
@@ -4144,80 +4461,99 @@ export function analyzeDraftComposition(
   if (bestPersonal) {
     chosenNames.add(bestPersonal.meta.name);
     const whyFit = bestPersonal.fitReasons[0] ? ` y ${bestPersonal.fitReasons[0]}` : '';
-    suggestedChampions.push({
-      name: bestPersonal.meta.name,
-      iconUrl: patchService.getChampionIconUrl(bestPersonal.meta.name),
-      category: 'PERSONAL_BEST',
-      categoryLabel: '⭐ TU MEJOR',
-      tier: bestPersonal.meta.tier,
-      badgeText: `⭐ Tu Confort + Meta · ${bestPersonal.metaWr}% WR Parche · ${bestPersonal.fitScorePct}% Sinergia`,
-      metaWinratePct: bestPersonal.metaWr,
-      fitScorePct: bestPersonal.fitScorePct,
-      estimatedWinProbPct: bestPersonal.estimatedWinProbPct,
-      factorBreakdown: bestPersonal.factors,
-      personalSummary: bestPersonal.personalSummary,
-      tags: buildPickTags(bestPersonal),
-      shortWhy: `Tu opción más segura${whyFit}.`,
-      reason: `Ya lo manejas (${bestPersonal.personalSummary})${whyFit}. Es tu opción más sólida y segura para ganar hoy.`,
-    });
+    const isComfortCounter = Boolean(bestPersonal.countersEnemyName && bestPersonal.counterMatchupWrPct);
+    suggestedChampions.push(
+      toSuggestion(
+        bestPersonal,
+        'PERSONAL_BEST',
+        isComfortCounter ? '👑 CONFORT + COUNTER' : '👑 TU CONFORT',
+        `⭐ Confort · ${bestPersonal.metaWr}% WR · ${bestPersonal.meta.pickRatePct}% Pick · ${bestPersonal.meta.banRatePct}% Ban`,
+        isComfortCounter
+          ? `Lo dominas y castiga a ${bestPersonal.countersEnemyName} (${bestPersonal.counterMatchupWrPct}% WR).`
+          : `Tu opción más segura${whyFit}.`,
+        `Ya lo manejas (${bestPersonal.personalSummary})${whyFit}. Es tu opción más sólida y segura para ganar hoy.`,
+      ),
+    );
   }
 
-  // 2. META_BEST: Best statistical patch + composition pick in this role (even if not in user's top mastery)
-  const bestMeta = [...evaluated]
+  // 2. COUNTER_PICK: Best direct counter against inferred lane rival (prefers user's pool if close!)
+  if (likelyLaneEnemy) {
+    const counterCandidates = [...evaluated]
+      .filter(
+        (e) =>
+          !chosenNames.has(e.meta.name) &&
+          !e.isRiskyPersonal &&
+          e.countersEnemyName &&
+          (e.counterMatchupWrPct ?? 0) >= 51.5,
+      )
+      .sort((a, b) => {
+        const aScore = (a.counterMatchupWrPct ?? 50) * 3 + (a.playedExperience ? 6 : 0) + a.meta.metaOpScore * 0.2;
+        const bScore = (b.counterMatchupWrPct ?? 50) * 3 + (b.playedExperience ? 6 : 0) + b.meta.metaOpScore * 0.2;
+        return bScore - aScore;
+      });
+    const bestCounter = counterCandidates[0];
+    if (bestCounter && bestCounter.countersEnemyName && bestCounter.counterMatchupWrPct) {
+      chosenNames.add(bestCounter.meta.name);
+      suggestedChampions.push(
+        toSuggestion(
+          bestCounter,
+          'COUNTER_PICK',
+          `🎯 COUNTER VS ${bestCounter.countersEnemyName.toUpperCase()}`,
+          `🎯 Counter · ${bestCounter.counterMatchupWrPct}% vs ${bestCounter.countersEnemyName} · OP ${bestCounter.meta.metaOpScore}`,
+          `${bestCounter.counterMatchupWrPct}% WR en duelo vs ${bestCounter.countersEnemyName}${bestCounter.playedExperience ? ' (lo juegas)' : ''}.`,
+          `Counter directo contra ${bestCounter.countersEnemyName} (${bestCounter.counterMatchupWrPct}% WR en el matchup). Parche: ${bestCounter.metaWr}% WR · ${bestCounter.meta.pickRatePct}% Pick · ${bestCounter.meta.banRatePct}% Ban.`,
+        ),
+      );
+    }
+  }
+
+  // 3. META_BEST: Top 2 truly broken meta picks by OP Score (WR + Pick% + Ban%) + comp fit
+  const bestMetaList = [...evaluated]
     .filter((e) => !chosenNames.has(e.meta.name) && !e.isRiskyPersonal)
-    .sort((a, b) => b.pureMetaScore - a.pureMetaScore)[0];
+    .sort((a, b) => b.pureMetaScore - a.pureMetaScore)
+    .slice(0, bestPersonal ? 2 : 3);
 
-  if (bestMeta) {
-    chosenNames.add(bestMeta.meta.name);
-    const whyFit = bestMeta.fitReasons.length > 0 ? bestMeta.fitReasons.join(' y ') : 'muy sólido en el meta actual';
-    suggestedChampions.push({
-      name: bestMeta.meta.name,
-      iconUrl: patchService.getChampionIconUrl(bestMeta.meta.name),
-      category: 'META_BEST',
-      categoryLabel: '🔥 TOP META',
-      tier: bestMeta.meta.tier,
-      badgeText: `🔥 Top Meta (${bestMeta.meta.tier}) · ${bestMeta.metaWr}% WR Parche · ${bestMeta.fitScorePct}% Sinergia`,
-      metaWinratePct: bestMeta.metaWr,
-      fitScorePct: bestMeta.fitScorePct,
-      estimatedWinProbPct: bestMeta.estimatedWinProbPct,
-      factorBreakdown: bestMeta.factors,
-      personalSummary: bestMeta.personalSummary,
-      tags: buildPickTags(bestMeta),
-      shortWhy: `Mejor WR del parche (${whyFit}).`,
-      reason: `Mejor pick estadístico del parche para esta composición (${whyFit}). ${
-        bestMeta.playedExperience ? `Además ya tienes experiencia (${bestMeta.personalSummary}).` : 'Úsalo si te sientes cómodo con su kit.'
-      }`,
-    });
+  for (let i = 0; i < bestMetaList.length; i++) {
+    const bm = bestMetaList[i];
+    chosenNames.add(bm.meta.name);
+    const whyFit = bm.fitReasons.length > 0 ? bm.fitReasons.slice(0, 2).join(' y ') : 'domina el meta actual';
+    suggestedChampions.push(
+      toSuggestion(
+        bm,
+        'META_BEST',
+        bm.meta.tier === 'S+' ? '🔥 ROTO S+' : `🔥 META ${bm.meta.tier}`,
+        `🔥 ${bm.meta.tier} · ${bm.metaWr}% WR · ${bm.meta.pickRatePct}% Pick · ${bm.meta.banRatePct}% Ban`,
+        `OP ${bm.meta.metaOpScore} · ${bm.metaWr}% WR / ${bm.meta.pickRatePct}% Pick / ${bm.meta.banRatePct}% Ban (${whyFit}).`,
+        `Pick dominante del parche (${whyFit}). ${
+          bm.playedExperience ? `Además ya tienes experiencia (${bm.personalSummary}).` : 'Úsalo si te sientes cómodo con su kit.'
+        }`,
+      ),
+    );
   }
 
-  // 3. POOL_ALT: Up to 2 additional solid options from the user's played pool
+  // 4. POOL_ALT: Up to 2 additional comfort picks from user's pool (Plan B)
   const extraPersonalPool = [...evaluated]
     .filter((e) => !chosenNames.has(e.meta.name) && e.playedExperience && !e.isRiskyPersonal)
     .sort((a, b) => b.combinedPersonalMetaScore - a.combinedPersonalMetaScore)
     .slice(0, 2);
 
-  for (let i = 0; i < extraPersonalPool.length; i++) {
-    const pick = extraPersonalPool[i];
+  for (const pick of extraPersonalPool) {
     chosenNames.add(pick.meta.name);
-    suggestedChampions.push({
-      name: pick.meta.name,
-      iconUrl: patchService.getChampionIconUrl(pick.meta.name),
-      category: 'POOL_ALT',
-      categoryLabel: i === 0 ? '🔄 TU POOL' : '🎯 TU POOL',
-      tier: pick.meta.tier,
-      badgeText: `🔄 Alternativa que Manejas · ${pick.metaWr}% WR Parche · ${pick.fitScorePct}% Sinergia`,
-      metaWinratePct: pick.metaWr,
-      fitScorePct: pick.fitScorePct,
-      personalSummary: pick.personalSummary,
-      tags: buildPickTags(pick),
-      shortWhy: `También lo dominas${pick.fitReasons[0] ? ` y ${pick.fitReasons[0]}` : ''}.`,
-      reason: `También lo tienes dominado (${pick.personalSummary})${
-        pick.fitReasons[0] ? ` y ${pick.fitReasons[0]}` : ''
-      }.`,
-    });
+    suggestedChampions.push(
+      toSuggestion(
+        pick,
+        'POOL_ALT',
+        '🛡️ PLAN B',
+        `🛡️ Tu Pool · ${pick.metaWr}% WR · OP ${pick.meta.metaOpScore}`,
+        `También lo dominas${pick.fitReasons[0] ? ` y ${pick.fitReasons[0]}` : ''}.`,
+        `También lo tienes dominado (${pick.personalSummary})${
+          pick.fitReasons[0] ? ` y ${pick.fitReasons[0]}` : ''
+        }.`,
+      ),
+    );
   }
 
-  // 4. Fill remaining non-warning slots up to 7 total recommendations with varied meta/synergy picks
+  // 5. Fill remaining non-warning slots up to 7 balancing missing AP / Frontline / CC
   const TARGET_MAIN_PICKS = 7;
   const pickHasAp = (e: (typeof evaluated)[number]) =>
     e.meta.damageProfile === 'AP' || e.meta.damageProfile === 'HYBRID';
@@ -4241,59 +4577,52 @@ export function analyzeDraftComposition(
     }
 
     chosenNames.add(nextPick.meta.name);
-    const isTopTier = nextPick.meta.tier === 'S';
+    const isTopTier = nextPick.meta.tier === 'S+' || nextPick.meta.tier === 'S';
     const whyFit = nextPick.fitReasons[0] ?? 'equilibra la comp';
-    suggestedChampions.push({
-      name: nextPick.meta.name,
-      iconUrl: patchService.getChampionIconUrl(nextPick.meta.name),
-      category: isTopTier ? 'META_BEST' : 'POOL_ALT',
-      categoryLabel: isTopTier ? '🔥 META' : '🔄 ALTERNATIVA',
-      tier: nextPick.meta.tier,
-      badgeText: isTopTier
-        ? `🔥 Meta (${nextPick.meta.tier}) · ${nextPick.metaWr}% WR Parche · ${nextPick.fitScorePct}% Sinergia`
-        : `🔄 Alternativa Versátil · ${nextPick.metaWr}% WR Parche · ${nextPick.fitScorePct}% Sinergia`,
-      metaWinratePct: nextPick.metaWr,
-      fitScorePct: nextPick.fitScorePct,
-      personalSummary: nextPick.personalSummary,
-      tags: buildPickTags(nextPick),
-      shortWhy: nextPick.playedExperience
-        ? `También lo dominas y ${whyFit}.`
-        : `Opción sólida (${whyFit}).`,
-      reason: nextPick.playedExperience
-        ? `También lo tienes dominado (${nextPick.personalSummary}) y ${whyFit}.`
-        : `Buena alternativa para esta partida (${whyFit}).`,
-    });
+    suggestedChampions.push(
+      toSuggestion(
+        nextPick,
+        isTopTier ? 'META_BEST' : 'POOL_ALT',
+        isTopTier ? `🔥 META ${nextPick.meta.tier}` : '🔄 ALTERNATIVA',
+        `OP ${nextPick.meta.metaOpScore} · ${nextPick.metaWr}% WR · ${nextPick.meta.pickRatePct}% Pick`,
+        nextPick.playedExperience ? `También lo dominas y ${whyFit}.` : `Opción sólida (${whyFit}).`,
+        nextPick.playedExperience
+          ? `También lo tienes dominado (${nextPick.personalSummary}) y ${whyFit}.`
+          : `Buena alternativa para esta partida (${whyFit}).`,
+      ),
+    );
   }
 
-  // 5. POOL_WARNING: Honest data warning if user plays a champ in this role that has low WR or bad fit here!
+  // 6. POOL_WARNING: Honest warning for risky / hard-countered champion in user's pool
   const riskyInPool = [...evaluated]
     .filter((e) => !chosenNames.has(e.meta.name) && e.isRiskyPersonal)
-    .sort((a, b) => (b.personal?.masteryPoints ?? 0) - (a.personal?.masteryPoints ?? 0))[0];
+    .sort((a, b) => {
+      const aCounterBoost = a.isHardCountered ? 100000 : 0;
+      const bCounterBoost = b.isHardCountered ? 100000 : 0;
+      return bCounterBoost + (b.personal?.masteryPoints ?? 0) - (aCounterBoost + (a.personal?.masteryPoints ?? 0));
+    })[0];
 
   if (riskyInPool) {
-    const lowPersonalMsg =
-      riskyInPool.recentGames >= 2 && riskyInPool.personalWr !== null && riskyInPool.personalWr < 45
+    const lowPersonalMsg = riskyInPool.counteredByEnemyName
+      ? `counter directo de ${riskyInPool.counteredByEnemyName} (${riskyInPool.counteredByWrPct}% WR en contra)`
+      : riskyInPool.recentGames >= 2 && riskyInPool.personalWr !== null && riskyInPool.personalWr < 45
         ? `llevas ${riskyInPool.personalWr}% WR reciente`
         : `tiene ${riskyInPool.metaWr}% WR global en ${myRole}`;
     const badFitMsg = riskyInPool.fitReasons.find((r) => r.includes('recarga')) ?? 'encaja peor en esta composición';
 
-    suggestedChampions.push({
-      name: riskyInPool.meta.name,
-      iconUrl: patchService.getChampionIconUrl(riskyInPool.meta.name),
-      category: 'POOL_WARNING',
-      categoryLabel: '⚠️ RIESGO',
-      tier: riskyInPool.meta.tier,
-      badgeText: `⚠️ Ojo en tu Pool · ${riskyInPool.metaWr}% WR Parche · ${riskyInPool.fitScorePct}% Sinergia`,
-      metaWinratePct: riskyInPool.metaWr,
-      fitScorePct: riskyInPool.fitScorePct,
-      estimatedWinProbPct: riskyInPool.estimatedWinProbPct,
-      factorBreakdown: riskyInPool.factors,
-      personalSummary: riskyInPool.personalSummary,
-      tags: buildPickTags(riskyInPool, true),
-      shortWhy: `Arriesgado hoy: ${lowPersonalMsg}.`,
-      reason: `Lo has jugado (${riskyInPool.personalSummary}), pero hoy es más arriesgado: ${lowPersonalMsg} y ${badFitMsg}.`,
-    });
+    suggestedChampions.push(
+      toSuggestion(
+        riskyInPool,
+        'POOL_WARNING',
+        '⚠️ EVITAR HOY',
+        `⚠️ Ojo en tu Pool · ${riskyInPool.metaWr}% WR · ${riskyInPool.fitScorePct}% Sinergia`,
+        `Arriesgado hoy: ${lowPersonalMsg}.`,
+        `Lo has jugado (${riskyInPool.personalSummary}), pero hoy es más arriesgado: ${lowPersonalMsg} y ${badFitMsg}.`,
+      ),
+    );
   }
+
+  const bestMeta = bestMetaList[0];
 
   const opggLocalBuild = opggService?.getChampionBuild(champSelect.localChampionName, myRole) ?? null;
 
@@ -4331,8 +4660,8 @@ export function analyzeDraftComposition(
         : candidates
             .map((c) => ({
               championName: c.name,
-              winRatePct: c.winrateByRole[myRole] ?? 50.5,
-              banRatePct: c.tier === 'S' ? 18 : 8,
+              winRatePct: c.winRatePct,
+              banRatePct: c.banRatePct,
             }))
             .sort((a, b) => b.banRatePct * 1.5 + b.winRatePct - (a.banRatePct * 1.5 + a.winRatePct));
 
@@ -4388,6 +4717,7 @@ export function analyzeDraftComposition(
         : undefined,
     dataSource: opggLocalBuild ? 'OP.GG en vivo' : opggService?.getSourceLabel() ?? 'Base local',
     archetypeLabel: setup.archetypeLabel,
+    likelyLaneEnemy,
     alerts,
     recommendedBans,
     teamScalingCurve,
@@ -4410,11 +4740,19 @@ export interface RolePoolGapReport {
   hasLateScaling: boolean;
   gaps: string[];
   scorePct: number;
+  suggestedAdditions: Array<{
+    name: string;
+    iconUrl: string;
+    reason: string;
+    metaWinratePct: number;
+    metaOpScore: number;
+  }>;
 }
 
 export function analyzeChampionPool(
   pool: Record<string, string[]>,
   patchService: PatchSyncService,
+  opggService?: OpggMetaService,
 ): Record<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY', RolePoolGapReport> {
   const roles: Array<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY'> = [
     'TOP',
@@ -4427,6 +4765,7 @@ export function analyzeChampionPool(
 
   for (const role of roles) {
     const champs = (pool[role] ?? []).filter(Boolean);
+    const ownedKeySet = new Set(champs.map((c) => normKey(c)));
     const tagsList = champs.map((c) => patchService.getChampionTags(c));
     const hasAp = tagsList.some((t) => t.damageProfile === 'AP' || t.damageProfile === 'HYBRID');
     const hasAd = tagsList.some((t) => t.damageProfile === 'AD' || t.damageProfile === 'HYBRID');
@@ -4444,6 +4783,66 @@ export function analyzeChampionPool(
     if (!hasHardCc && role !== 'BOTTOM') gaps.push('Falta un pick con CC duro.');
     if (!hasLateScaling) gaps.push('Sin pick de escalado Late.');
 
+    // Recommend up to 3 OP meta picks that actually fill the detected gaps
+    const roleMeta = opggService?.getLaneMeta(role) ?? [];
+    const poolCandidates =
+      roleMeta.length > 0
+        ? roleMeta.map((e) => ({
+            name: e.championName,
+            wr: e.winRatePct,
+            opScore: computeMetaOpScore({
+              winRatePct: e.winRatePct,
+              pickRatePct: e.pickRatePct,
+              banRatePct: e.banRatePct,
+              opggTier: e.opggTier,
+            }),
+          }))
+        : getMetaChampionsForRole(role).map((m) => ({
+            name: m.name,
+            wr: m.winrateByRole[role] ?? 50.5,
+            opScore: computeMetaOpScore({
+              winRatePct: m.winrateByRole[role] ?? 50.5,
+              pickRatePct: m.tier === 'S' ? 9 : 4.5,
+              banRatePct: m.tier === 'S' ? 14 : 4,
+              opggTier: m.tier === 'S' ? 1 : 2,
+            }),
+          }));
+
+    const suggestedAdditions: RolePoolGapReport['suggestedAdditions'] = [];
+    const addedKeys = new Set<string>();
+    const tryAddSuggestion = (
+      matchFn: (tags: ReturnType<PatchSyncService['getChampionTags']>) => boolean,
+      reason: string,
+    ) => {
+      if (suggestedAdditions.length >= 3) return;
+      const pick = [...poolCandidates]
+        .filter((c) => !ownedKeySet.has(normKey(c.name)) && !addedKeys.has(normKey(c.name)))
+        .filter((c) => matchFn(patchService.getChampionTags(c.name)))
+        .sort((a, b) => b.opScore - a.opScore)[0];
+      if (!pick) return;
+      addedKeys.add(normKey(pick.name));
+      suggestedAdditions.push({
+        name: pick.name,
+        iconUrl: patchService.getChampionIconUrl(pick.name),
+        reason,
+        metaWinratePct: pick.wr,
+        metaOpScore: pick.opScore,
+      });
+    };
+
+    if (!hasAp && role !== 'BOTTOM') tryAddSuggestion((t) => t.damageProfile === 'AP', 'Cubre daño AP');
+    if (!hasTank && (role === 'TOP' || role === 'JUNGLE' || role === 'UTILITY')) {
+      tryAddSuggestion((t) => t.isTank, 'Aporta Frontline');
+    }
+    if (!hasHardCc && role !== 'BOTTOM') tryAddSuggestion((t) => t.hasHardCC, 'Suma CC duro');
+    if (!hasAd && role !== 'UTILITY') tryAddSuggestion((t) => t.damageProfile === 'AD', 'Cubre daño AD');
+    if (!hasLateScaling) tryAddSuggestion((t) => t.scaling === 'LATE', 'Escalado Late');
+    while (suggestedAdditions.length < 2) {
+      const before = suggestedAdditions.length;
+      tryAddSuggestion(() => true, 'Top meta del parche');
+      if (suggestedAdditions.length === before) break;
+    }
+
     const scorePct = Math.max(25, Math.min(100, 100 - gaps.length * 16));
     result[role] = {
       role,
@@ -4455,6 +4854,7 @@ export function analyzeChampionPool(
       hasLateScaling,
       gaps,
       scorePct,
+      suggestedAdditions,
     };
   }
 
@@ -4488,11 +4888,18 @@ export function buildHomeDashboard(
   patchService: PatchSyncService,
   playerStats?: PlayerStatsSyncService,
   opggService?: OpggMetaService,
+  userProfile?: UserProfile,
 ): HomeDashboardData {
   const snap = playerStats?.getSnapshot() ?? null;
   const totalTrackedChampions = snap ? Object.keys(snap.champions).length : 0;
+  const effectivePool = buildEffectiveChampionPool(userProfile, playerStats, patchService, opggService);
+  const pinnedByKey = new Set<string>(
+    Object.values(effectivePool)
+      .flat()
+      .map((n) => normKey(n)),
+  );
 
-  // 1. Personal best champions (combine mastery + recent WR + current meta WR from OP.GG when loaded!)
+  // 1. Personal best champions (combine mastery + recent WR + current meta WR/OP from OP.GG when loaded!)
   const topPlayed = playerStats?.getTopPlayedChampions(24) ?? [];
   const myBestChampions: HomeChampionCard[] = topPlayed
     .map((p) => {
@@ -4501,6 +4908,21 @@ export function buildHomeDashboard(
       const fallbackTags = patchService.getChampionTags(p.championName);
       const wrValues = meta ? Object.values(meta.winrateByRole).filter((v): v is number => typeof v === 'number') : [];
       const metaWinratePct = opggBest?.winRatePct ?? (wrValues.length > 0 ? Math.max(...wrValues) : 50.0);
+      const pickRatePct = opggBest?.pickRatePct;
+      const banRatePct = opggBest?.banRatePct;
+      const metaOpScore = opggBest
+        ? computeMetaOpScore({
+            winRatePct: opggBest.winRatePct,
+            pickRatePct: opggBest.pickRatePct,
+            banRatePct: opggBest.banRatePct,
+            opggTier: opggBest.opggTier,
+          })
+        : computeMetaOpScore({
+            winRatePct: metaWinratePct,
+            pickRatePct: meta?.tier === 'S' ? 8.5 : 4.5,
+            banRatePct: meta?.tier === 'S' ? 12 : 4,
+            opggTier: meta?.tier === 'S' ? 1 : 2,
+          });
       const tier = opggBest?.tier ?? computeTierFromWr(metaWinratePct, meta?.tier);
       const roles: Role[] =
         meta && meta.roles.length > 0
@@ -4517,6 +4939,7 @@ export function buildHomeDashboard(
         meta?.hasHardCC ?? fallbackTags.hasHardCC,
         meta?.highHealing ?? fallbackTags.highHealing,
       );
+      const isPinned = pinnedByKey.has(normKey(p.championName));
 
       let verdictBadge = '⭐ TU MAIN';
       let verdictTone: HomeChampionCard['verdictTone'] = 'main';
@@ -4534,6 +4957,10 @@ export function buildHomeDashboard(
         roles,
         tier,
         metaWinratePct,
+        pickRatePct,
+        banRatePct,
+        metaOpScore,
+        isPinned,
         damageProfile,
         tags,
         youPlay: true,
@@ -4546,14 +4973,14 @@ export function buildHomeDashboard(
         verdictBadge,
         verdictTone,
       };
-      const sortScore = (metaWinratePct >= 51.5 ? 100000 : 0) + p.masteryPoints + p.recentGames * 15000;
+      const sortScore = (isPinned ? 25000 : 0) + (metaWinratePct >= 51.5 ? 100000 : 0) + p.masteryPoints + p.recentGames * 15000;
       return { card, sortScore };
     })
     .sort((a, b) => b.sortScore - a.sortScore)
     .slice(0, 24)
     .map((x) => x.card);
 
-  // 2. Meta Tier List per role cross-referenced with user's account
+  // 2. Meta Tier List per role sorted by OP Score (WR + Pick% + Ban%), cross-referenced with user's account
   const metaTierList = {
     TOP: [] as HomeChampionCard[],
     JUNGLE: [] as HomeChampionCard[],
@@ -4565,37 +4992,52 @@ export function buildHomeDashboard(
   for (const role of ROLES_ORDER) {
     if (role === 'UNKNOWN') continue;
     const opggLane = opggService?.isLiveMetaLoaded() ? opggService.getLaneMeta(role) : [];
+    const rolePinned = new Set((effectivePool[role] ?? []).map((n) => normKey(n)));
     if (opggLane.length > 0) {
-      metaTierList[role] = opggLane.slice(0, 20).map((entry) => {
-        const meta = getMetaChampion(entry.championName);
-        const fTags = patchService.getChampionTags(entry.championName);
-        const personal = playerStats?.getChampionPersonalStats(entry.championName);
-        const youPlay = Boolean(personal && (personal.masteryPoints >= 6000 || personal.recentGames >= 1));
-        const damageProfile = meta?.damageProfile ?? fTags.damageProfile;
-        return {
-          name: entry.championName,
-          iconUrl: patchService.getChampionIconUrl(entry.championName),
-          roles: meta?.roles ?? [role],
-          tier: entry.tier,
-          metaWinratePct: entry.winRatePct,
-          damageProfile,
-          tags: buildCompactChampTags(
+      metaTierList[role] = opggLane
+        .map((entry) => {
+          const meta = getMetaChampion(entry.championName);
+          const fTags = patchService.getChampionTags(entry.championName);
+          const personal = playerStats?.getChampionPersonalStats(entry.championName);
+          const isPinned = rolePinned.has(normKey(entry.championName));
+          const youPlay = isPinned || Boolean(personal && (personal.masteryPoints >= 6000 || personal.recentGames >= 1));
+          const damageProfile = meta?.damageProfile ?? fTags.damageProfile;
+          const metaOpScore = computeMetaOpScore({
+            winRatePct: entry.winRatePct,
+            pickRatePct: entry.pickRatePct,
+            banRatePct: entry.banRatePct,
+            opggTier: entry.opggTier,
+          });
+          return {
+            name: entry.championName,
+            iconUrl: patchService.getChampionIconUrl(entry.championName),
+            roles: meta?.roles ?? [role],
+            tier: entry.tier,
+            metaWinratePct: entry.winRatePct,
+            pickRatePct: entry.pickRatePct,
+            banRatePct: entry.banRatePct,
+            metaOpScore,
+            isPinned,
             damageProfile,
-            meta?.isTank ?? fTags.isTank,
-            meta?.hasHardCC ?? fTags.hasHardCC,
-            meta?.highHealing ?? fTags.highHealing,
-          ),
-          youPlay,
-          masteryLevel: personal?.masteryLevel ?? 0,
-          masteryPoints: personal?.masteryPoints ?? 0,
-          recentGames: personal?.recentGames ?? 0,
-          recentWins: personal?.recentWins ?? 0,
-          recentWinratePct: personal?.recentWinratePct ?? null,
-          avgKda: personal?.avgKda ?? null,
-          verdictBadge: youPlay ? '⭐ LO JUEGAS' : entry.tier === 'S+' ? '🔥 META S+' : `TIER ${entry.tier}`,
-          verdictTone: youPlay ? 'main' : entry.tier === 'S+' ? 'climb' : 'meta',
-        } satisfies HomeChampionCard;
-      });
+            tags: buildCompactChampTags(
+              damageProfile,
+              meta?.isTank ?? fTags.isTank,
+              meta?.hasHardCC ?? fTags.hasHardCC,
+              meta?.highHealing ?? fTags.highHealing,
+            ),
+            youPlay,
+            masteryLevel: personal?.masteryLevel ?? 0,
+            masteryPoints: personal?.masteryPoints ?? 0,
+            recentGames: personal?.recentGames ?? 0,
+            recentWins: personal?.recentWins ?? 0,
+            recentWinratePct: personal?.recentWinratePct ?? null,
+            avgKda: personal?.avgKda ?? null,
+            verdictBadge: youPlay ? '⭐ LO JUEGAS' : entry.tier === 'S+' ? '🔥 ROTO S+' : `TIER ${entry.tier}`,
+            verdictTone: youPlay ? 'main' : entry.tier === 'S+' ? 'climb' : 'meta',
+          } satisfies HomeChampionCard;
+        })
+        .sort((a, b) => (b.metaOpScore ?? 0) - (a.metaOpScore ?? 0))
+        .slice(0, 20);
       continue;
     }
 
@@ -4605,13 +5047,26 @@ export function buildHomeDashboard(
         const metaWinratePct = meta.winrateByRole[role] ?? Object.values(meta.winrateByRole)[0] ?? 50.0;
         const tier = computeTierFromWr(metaWinratePct, meta.tier);
         const personal = playerStats?.getChampionPersonalStats(meta.name);
-        const youPlay = Boolean(personal && (personal.masteryPoints >= 6000 || personal.recentGames >= 1));
+        const isPinned = rolePinned.has(normKey(meta.name));
+        const youPlay = isPinned || Boolean(personal && (personal.masteryPoints >= 6000 || personal.recentGames >= 1));
+        const pickRatePct = meta.tier === 'S' ? 9.0 : meta.tier === 'A' ? 5.0 : 2.5;
+        const banRatePct = meta.tier === 'S' ? 14.0 : 4.0;
+        const metaOpScore = computeMetaOpScore({
+          winRatePct: metaWinratePct,
+          pickRatePct,
+          banRatePct,
+          opggTier: meta.tier === 'S' ? 1 : meta.tier === 'A' ? 2 : 3,
+        });
         return {
           name: meta.name,
           iconUrl: patchService.getChampionIconUrl(meta.name),
           roles: meta.roles,
           tier,
           metaWinratePct,
+          pickRatePct,
+          banRatePct,
+          metaOpScore,
+          isPinned,
           damageProfile: meta.damageProfile,
           tags: buildCompactChampTags(meta.damageProfile, meta.isTank, meta.hasHardCC, meta.highHealing),
           youPlay,
@@ -4621,11 +5076,11 @@ export function buildHomeDashboard(
           recentWins: personal?.recentWins ?? 0,
           recentWinratePct: personal?.recentWinratePct ?? null,
           avgKda: personal?.avgKda ?? null,
-          verdictBadge: youPlay ? '⭐ LO JUEGAS' : tier === 'S+' ? '🔥 META S+' : `TIER ${tier}`,
+          verdictBadge: youPlay ? '⭐ LO JUEGAS' : tier === 'S+' ? '🔥 ROTO S+' : `TIER ${tier}`,
           verdictTone: youPlay ? 'main' : tier === 'S+' ? 'climb' : 'meta',
         } satisfies HomeChampionCard;
       })
-      .sort((a, b) => b.metaWinratePct - a.metaWinratePct)
+      .sort((a, b) => (b.metaOpScore ?? 0) - (a.metaOpScore ?? 0))
       .slice(0, 20);
   }
 

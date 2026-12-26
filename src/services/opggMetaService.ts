@@ -38,6 +38,12 @@ export interface OpggChampionBuild {
     counterWinRatePct: number;
     play: number;
   }>;
+  strongCounters?: Array<{
+    championName: string;
+    myWinRatePct: number;
+    counterWinRatePct: number;
+    play: number;
+  }>;
 }
 
 interface ParsedCtor {
@@ -503,6 +509,7 @@ export class OpggMetaService {
           'data.skills.{order[],pick_rate,play,win}',
           'data.summoner_spells.{ids[],pick_rate,play,win}',
           'data.weak_counters[].{champion_name,my_win_rate,counter_win_rate,play}',
+          'data.strong_counters[].{champion_name,my_win_rate,counter_win_rate,play}',
         ],
       });
       if (!text) {
@@ -528,6 +535,7 @@ export class OpggMetaService {
       const fourthArr = Array.isArray(dataObj.fourth_items) ? dataObj.fourth_items : [];
       const fifthArr = Array.isArray(dataObj.fifth_items) ? dataObj.fifth_items : [];
       const countersArr = Array.isArray(dataObj.weak_counters) ? dataObj.weak_counters : [];
+      const strongCountersArr = Array.isArray(dataObj.strong_counters) ? dataObj.strong_counters : [];
 
       const starterIds = toNumArray(starterObj?.ids);
       const bootsIds = toNumArray(bootsObj?.ids);
@@ -563,21 +571,25 @@ export class OpggMetaService {
       const summonerSpellIds: [number, number] | null =
         spellIds.length >= 2 ? [spellIds[0], spellIds[1]] : null;
 
-      const weakCounters = countersArr
-        .map((c) => {
-          const o = ctorToObject(c, schemas);
-          if (!o || typeof o.champion_name !== 'string') return null;
-          const myWr = Number(o.my_win_rate ?? 0.5);
-          const cWr = Number(o.counter_win_rate ?? 0.5);
-          return {
-            championName: o.champion_name,
-            myWinRatePct: Number((myWr <= 1 ? myWr * 100 : myWr).toFixed(1)),
-            counterWinRatePct: Number((cWr <= 1 ? cWr * 100 : cWr).toFixed(1)),
-            play: Math.round(Number(o.play ?? 0)),
-          };
-        })
-        .filter((x): x is NonNullable<typeof x> => Boolean(x))
-        .slice(0, 5);
+      const parseCounters = (arr: unknown[]) =>
+        arr
+          .map((c) => {
+            const o = ctorToObject(c, schemas);
+            if (!o || typeof o.champion_name !== 'string') return null;
+            const myWr = Number(o.my_win_rate ?? 0.5);
+            const cWr = Number(o.counter_win_rate ?? 0.5);
+            return {
+              championName: o.champion_name,
+              myWinRatePct: Number((myWr <= 1 ? myWr * 100 : myWr).toFixed(1)),
+              counterWinRatePct: Number((cWr <= 1 ? cWr * 100 : cWr).toFixed(1)),
+              play: Math.round(Number(o.play ?? 0)),
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x))
+          .slice(0, 6);
+
+      const weakCounters = parseCounters(countersArr);
+      const strongCounters = parseCounters(strongCountersArr);
 
       if (coreItemIds.length === 0) {
         this.buildFailedUntil.set(key, Date.now() + FAILED_BUILD_RETRY_MS);
@@ -598,6 +610,7 @@ export class OpggMetaService {
         skillOrder,
         summonerSpellIds,
         weakCounters,
+        strongCounters,
       };
 
       this.buildsByKey.set(key, build);

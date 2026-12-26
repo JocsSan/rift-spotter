@@ -12,9 +12,11 @@ const DEFAULT_PROFILE: UserProfile = {
     MIDDLE: ['Ahri', 'Syndra'],
     BOTTOM: ['Jinx', "Kai'Sa"],
   },
+  poolCustomizedRoles: [],
   autoVoiceOnBase: true,
   autoApplySetup: true,
   autoApplySpells: true,
+  allowManualLcuHover: false,
   recentHistory: [],
 };
 
@@ -32,6 +34,7 @@ export class ProfileStoreService {
           ...DEFAULT_PROFILE.championPool,
           ...(parsed.championPool ?? {}),
         },
+        poolCustomizedRoles: Array.isArray(parsed.poolCustomizedRoles) ? parsed.poolCustomizedRoles : [],
       };
     } catch {
       await this.save(this.profile);
@@ -51,6 +54,9 @@ export class ProfileStoreService {
         ...this.profile.championPool,
         ...(next.championPool ?? {}),
       },
+      ...(Array.isArray(next.poolCustomizedRoles)
+        ? { poolCustomizedRoles: Array.from(new Set(next.poolCustomizedRoles)) }
+        : {}),
     };
     await fs.mkdir(path.dirname(config.profilePath), { recursive: true });
     const tmpPath = `${config.profilePath}.tmp`;

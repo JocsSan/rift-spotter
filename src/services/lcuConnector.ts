@@ -22,6 +22,7 @@ interface RawLcuSlot {
 }
 
 interface RawLcuAction {
+  id?: number;
   actorCellId?: number;
   championId?: number;
   type?: string;
@@ -494,5 +495,77 @@ export class LcuConnectorService extends EventEmitter {
     });
 
     return { ok: true, message: 'Hechizos ajustados.' };
+  }
+
+  /**
+   * Optional manual hover ONLY (NEVER auto-locks: completed is hardcoded to false).
+   * In demo mode (not connected to real LCU), updates mockChampSelect so the user can preview the flow.
+   */
+  async hoverChampionInChampSelect(championId: number): Promise<{ ok: boolean; message: string }> {
+    const champ = this.patchService.getChampionByNumericId(championId);
+    const champName = champ?.name ?? `Champ#${championId}`;
+
+    if (this.mockChampSelect && !this.connected) {
+      this.mockChampSelect = {
+        ...this.mockChampSelect,
+        localChampionId: championId,
+        localChampionName: champName,
+        myTeam: this.mockChampSelect.myTeam.map((s) =>
+          s.isLocalPlayer ? { ...s, championId, championName: champName } : s,
+        ),
+      };
+      this.emit('champSelectUpdate', this.getChampSelectState());
+      return { ok: true, message: `[Demo] Pre-seleccionado (Hover): ${champName}.` };
+    }
+
+    if (!this.connected) {
+      return { ok: false, message: 'Cliente de LoL no detectado.' };
+    }
+
+    const session = await this.lcuRequest<RawLcuSession>('/lol-champ-select/v1/session');
+    const localCell = session.localPlayerCellId ?? -1;
+
+    let activePickActionId: number | null = null;
+    for (const group of session.actions ?? []) {
+      for (const act of group ?? []) {
+        if (
+          act.type === 'pick' &&
+          act.actorCellId === localCell &&
+          !act.completed &&
+          act.isInProgress &&
+          typeof act.id === 'number'
+        ) {
+          activePickActionId = act.id;
+          break;
+        }
+      }
+      if (activePickActionId !== null) break;
+    }
+
+    if (activePickActionId !== null) {
+      await this.lcuRequest(`/lol-champ-select/v1/session/actions/${activePickActionId}`, 'PATCH', {
+        championId,
+        completed: false,
+      });
+      return {
+        ok: true,
+        message: `Pre-seleccionado (Hover) en LoL: ${champName}. Confirma "Fijar" manualmente en el cliente.`,
+      };
+    }
+
+    try {
+      await this.lcuRequest('/lol-champ-select/v1/session/my-selection', 'PATCH', {
+        selectedChampionId: championId,
+      });
+      return {
+        ok: true,
+        message: `Intención marcada (Hover) para ${champName}. Aún no es tu turno de pick.`,
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Aún no es tu turno de pick; runas y tienda ya quedaron listas.',
+      };
+    }
   }
 }

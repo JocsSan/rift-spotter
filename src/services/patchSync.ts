@@ -388,6 +388,10 @@ export class PatchSyncService {
     return this.championsByNumericId.get(championId);
   }
 
+  getChampionByName(championName: string): PatchChampion | undefined {
+    return this.championsByKey.get(normalizeKey(championName));
+  }
+
   private resolveDDragonChampionId(championName: string): string {
     const norm = normalizeKey(championName);
     const known = this.championsByKey.get(norm);
