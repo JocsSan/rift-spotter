@@ -2414,6 +2414,55 @@ test('buildEffectiveChampionPool auto-derives from account history and analyzeCh
   assert.ok(analysis.TOP.suggestedAdditions.length >= 1, 'Pool analyzer must suggest OP meta additions filling gaps');
 });
 
+test('buildHomeDashboard demotes low-pick off-role outliers even with stale cached S+ tier', () => {
+  const fakeOpgg = new OpggMetaService();
+  fakeOpgg.isLiveMetaLoaded = () => true;
+  fakeOpgg.getLaneMeta = (role) => {
+    if (role === 'BOTTOM') {
+      return [
+        { championName: "Vel'Koz", role: 'BOTTOM', play: 900, winRatePct: 54.0, pickRatePct: 1.0, banRatePct: 3.0, opggTier: 4, tier: 'S+', rank: 1 },
+        { championName: 'Karthus', role: 'BOTTOM', play: 800, winRatePct: 53.0, pickRatePct: 1.0, banRatePct: 1.0, opggTier: 4, tier: 'S+', rank: 2 },
+        { championName: 'Jinx', role: 'BOTTOM', play: 18000, winRatePct: 51.0, pickRatePct: 10.0, banRatePct: 3.0, opggTier: 1, tier: 'S', rank: 3 },
+      ];
+    }
+    if (role === 'TOP') {
+      return [
+        { championName: 'Malphite', role: 'TOP', play: 15000, winRatePct: 51.0, pickRatePct: 7.0, banRatePct: 18.0, opggTier: 1, tier: 'S', rank: 1 },
+      ];
+    }
+    if (role === 'MIDDLE') {
+      return [
+        { championName: 'Ahri', role: 'MIDDLE', play: 22000, winRatePct: 51.0, pickRatePct: 11.0, banRatePct: 4.0, opggTier: 0, tier: 'S+', rank: 1 },
+      ];
+    }
+    if (role === 'UTILITY') {
+      return [
+        { championName: 'Thresh', role: 'UTILITY', play: 24000, winRatePct: 51.0, pickRatePct: 13.0, banRatePct: 11.0, opggTier: 1, tier: 'S', rank: 1 },
+      ];
+    }
+    return [];
+  };
+
+  const home = buildHomeDashboard(patchService, undefined, fakeOpgg);
+  const botList = home.metaTierList.BOTTOM;
+  const velkoz = botList.find((c) => c.name === "Vel'Koz");
+  const karthus = botList.find((c) => c.name === 'Karthus');
+  const jinx = botList.find((c) => c.name === 'Jinx');
+  const malphite = home.metaTierList.TOP.find((c) => c.name === 'Malphite');
+  const ahri = home.metaTierList.MIDDLE.find((c) => c.name === 'Ahri');
+  const thresh = home.metaTierList.UTILITY.find((c) => c.name === 'Thresh');
+
+  assert.ok(velkoz && karthus && jinx && malphite && ahri && thresh);
+  assert.notEqual(velkoz.tier, 'S+', "Low-pick Vel'Koz BOT must not keep stale S+ tier");
+  assert.notEqual(karthus.tier, 'S+', 'Low-pick Karthus BOT must not keep stale S+ tier');
+  assert.equal(botList[0].name, 'Jinx', 'Jinx must lead BOTTOM metaTierList by OP score ahead of 1% pick outliers');
+  assert.ok((jinx.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
+  assert.ok((jinx.metaOpScore ?? 0) > (karthus.metaOpScore ?? 0));
+  assert.ok((ahri.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
+  assert.ok((malphite.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
+  assert.ok((thresh.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
+});
+
 
 
 

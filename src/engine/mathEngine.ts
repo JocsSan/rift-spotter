@@ -3878,20 +3878,38 @@ export function buildDeterministicFallbackAdvice(
   };
 }
 
+function resolveEffectiveOpggTier(
+  opggTier: number,
+  metaOpScore: number,
+  pickRatePct: number,
+): 'S+' | 'S' | 'A' | 'B' {
+  if (opggTier === 0) return 'S+';
+  if (opggTier === 1) return metaOpScore >= 82 && pickRatePct >= 4 ? 'S+' : 'S';
+  if (opggTier === 2) return 'A';
+  return 'B';
+}
+
 export function computeMetaOpScore(input: {
   winRatePct: number;
   pickRatePct: number;
   banRatePct: number;
   opggTier?: number;
 }): number {
-  const sampleConfidence = Math.min(1, Math.max(0.35, input.pickRatePct / 2.2));
+  const isLowSample = input.pickRatePct < 1.5;
+  const sampleConfidence = isLowSample
+    ? Math.min(0.25, Math.max(0.1, input.pickRatePct / 2.2))
+    : Math.min(1, Math.max(0.35, input.pickRatePct / 2.2));
   const wrImpact = (input.winRatePct - 50) * 6.5 * sampleConfidence;
   const pickImpact =
     input.winRatePct >= 49.8 ? Math.min(14, input.pickRatePct * 0.72) : Math.min(4, input.pickRatePct * 0.2);
   const banImpact =
     input.winRatePct >= 49.5 ? Math.min(16, input.banRatePct * 0.45) : Math.min(5, input.banRatePct * 0.15);
   const tierBonus = input.opggTier === 0 ? 10 : input.opggTier === 1 ? 6 : input.opggTier === 2 ? 2 : 0;
-  return Math.max(15, Math.min(100, Math.round(50 + wrImpact + pickImpact + banImpact + tierBonus)));
+  const lowSamplePenalty = isLowSample ? 8 : 0;
+  return Math.max(
+    15,
+    Math.min(100, Math.round(50 + wrImpact + pickImpact + banImpact + tierBonus - lowSamplePenalty)),
+  );
 }
 
 export function buildEffectiveChampionPool(
@@ -4131,8 +4149,10 @@ export function analyzeDraftComposition(
     const pickRatePct = opggEntry?.pickRatePct ?? (meta?.tier === 'S' ? 8.5 : meta?.tier === 'A' ? 5.0 : 2.5);
     const banRatePct = opggEntry?.banRatePct ?? (meta?.tier === 'S' ? 12.0 : 4.0);
     const opggTier = opggEntry?.opggTier ?? (meta?.tier === 'S' ? 1 : meta?.tier === 'A' ? 2 : 3);
-    const tier: 'S+' | 'S' | 'A' | 'B' = opggEntry?.tier ?? computeTierFromWr(winRatePct, meta?.tier);
     const metaOpScore = computeMetaOpScore({ winRatePct, pickRatePct, banRatePct, opggTier });
+    const tier: 'S+' | 'S' | 'A' | 'B' = opggEntry
+      ? resolveEffectiveOpggTier(opggEntry.opggTier, metaOpScore, opggEntry.pickRatePct)
+      : computeTierFromWr(winRatePct, meta?.tier);
 
     candidateMap.set(key, {
       key,
@@ -4923,7 +4943,9 @@ export function buildHomeDashboard(
             banRatePct: meta?.tier === 'S' ? 12 : 4,
             opggTier: meta?.tier === 'S' ? 1 : 2,
           });
-      const tier = opggBest?.tier ?? computeTierFromWr(metaWinratePct, meta?.tier);
+      const tier = opggBest
+        ? resolveEffectiveOpggTier(opggBest.opggTier, metaOpScore, opggBest.pickRatePct)
+        : computeTierFromWr(metaWinratePct, meta?.tier);
       const roles: Role[] =
         meta && meta.roles.length > 0
           ? meta.roles
@@ -5008,11 +5030,12 @@ export function buildHomeDashboard(
             banRatePct: entry.banRatePct,
             opggTier: entry.opggTier,
           });
+          const effectiveTier = resolveEffectiveOpggTier(entry.opggTier, metaOpScore, entry.pickRatePct);
           return {
             name: entry.championName,
             iconUrl: patchService.getChampionIconUrl(entry.championName),
             roles: meta?.roles ?? [role],
-            tier: entry.tier,
+            tier: effectiveTier,
             metaWinratePct: entry.winRatePct,
             pickRatePct: entry.pickRatePct,
             banRatePct: entry.banRatePct,
@@ -5032,8 +5055,8 @@ export function buildHomeDashboard(
             recentWins: personal?.recentWins ?? 0,
             recentWinratePct: personal?.recentWinratePct ?? null,
             avgKda: personal?.avgKda ?? null,
-            verdictBadge: youPlay ? '⭐ LO JUEGAS' : entry.tier === 'S+' ? '🔥 ROTO S+' : `TIER ${entry.tier}`,
-            verdictTone: youPlay ? 'main' : entry.tier === 'S+' ? 'climb' : 'meta',
+            verdictBadge: youPlay ? '⭐ LO JUEGAS' : effectiveTier === 'S+' ? '🔥 ROTO S+' : `TIER ${effectiveTier}`,
+            verdictTone: youPlay ? 'main' : effectiveTier === 'S+' ? 'climb' : 'meta',
           } satisfies HomeChampionCard;
         })
         .sort((a, b) => (b.metaOpScore ?? 0) - (a.metaOpScore ?? 0))

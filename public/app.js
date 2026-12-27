@@ -1481,13 +1481,27 @@ function renderHomeDashboard() {
     for (const roleKey of ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY']) {
       for (const entry of homeData.metaTierList?.[roleKey] || []) {
         const prev = byName.get(entry.name);
-        if (!prev || entry.metaWinratePct > prev.metaWinratePct) {
+        const entryScore = entry.metaOpScore ?? 0;
+        const prevScore = prev?.metaOpScore ?? 0;
+        const entryPick = entry.pickRatePct ?? 0;
+        const prevPick = prev?.pickRatePct ?? 0;
+        if (
+          !prev ||
+          entryScore > prevScore ||
+          (entryScore === prevScore &&
+            (entryPick > prevPick || (entryPick === prevPick && entry.metaWinratePct > prev.metaWinratePct)))
+        ) {
           byName.set(entry.name, { ...entry, primaryRoleBadge: SHORT_ROLE[roleKey] });
         }
       }
     }
     metaRows = Array.from(byName.values())
-      .sort((a, b) => b.metaWinratePct - a.metaWinratePct)
+      .sort(
+        (a, b) =>
+          (b.metaOpScore ?? 0) - (a.metaOpScore ?? 0) ||
+          (b.pickRatePct ?? 0) - (a.pickRatePct ?? 0) ||
+          b.metaWinratePct - a.metaWinratePct,
+      )
       .slice(0, 20);
   } else {
     metaRows = (homeData.metaTierList?.[selectedHomeRole] || []).map((e) => ({
@@ -1731,14 +1745,16 @@ async function loadMacroCoachAndPool() {
   }
 }
 
-async function loadHomeDashboard() {
+async function loadHomeDashboard(refreshMacro = true) {
   try {
     const res = await fetch('/api/home');
     if (!res.ok) return;
     homeData = await res.json();
     lastHomeSummoner = homeData?.summonerName || null;
     renderHomeDashboard();
-    void loadMacroCoachAndPool();
+    if (refreshMacro) {
+      void loadMacroCoachAndPool();
+    }
   } catch {
     // Safe no-op offline
   }
@@ -2585,6 +2601,7 @@ function connectWebSocket() {
       } else if (msg.event === 'macroCoach') {
         macroCoachData = msg.data;
         renderMacroCoachCard(macroCoachData);
+        void loadHomeDashboard(false);
       } else if (msg.event === 'advice') {
         renderAdvice(msg.data, false);
       } else if (msg.event === 'auto_base') {

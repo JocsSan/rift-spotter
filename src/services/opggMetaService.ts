@@ -127,10 +127,10 @@ export function toOpggChampionEnum(championName: string): string {
     .toUpperCase();
 }
 
-function mapOpggTier(opggTier: number, winRatePct: number): 'S+' | 'S' | 'A' | 'B' {
-  if (opggTier === 0 || winRatePct >= 52.8) return 'S+';
-  if (opggTier === 1 || winRatePct >= 51.4) return 'S';
-  if (opggTier === 2 || winRatePct >= 50.0) return 'A';
+function mapOpggTier(opggTier: number, winRatePct: number, pickRatePct = 5): 'S+' | 'S' | 'A' | 'B' {
+  if (opggTier === 0 || (opggTier === 1 && winRatePct >= 52.5 && pickRatePct >= 3.0)) return 'S+';
+  if (opggTier === 1 || (opggTier === 2 && winRatePct >= 51.5 && pickRatePct >= 2.5)) return 'S';
+  if (opggTier === 2 || (winRatePct >= 50.0 && pickRatePct >= 1.5)) return 'A';
   return 'B';
 }
 
@@ -422,6 +422,7 @@ export class OpggMetaService {
             const winRaw = Number(o.win_rate ?? 0.5);
             const winRatePct = Number((winRaw <= 1 ? winRaw * 100 : winRaw).toFixed(1));
             const pickRaw = Number(o.pick_rate ?? 0);
+            const pickRatePct = Number((pickRaw <= 1 ? pickRaw * 100 : pickRaw).toFixed(1));
             const banRaw = Number(o.ban_rate ?? 0);
             const opggTier = Number(o.tier ?? 3);
             total += 1;
@@ -430,10 +431,10 @@ export class OpggMetaService {
               role: role as Role,
               play: Math.round(Number(o.play ?? 0)),
               winRatePct,
-              pickRatePct: Number((pickRaw <= 1 ? pickRaw * 100 : pickRaw).toFixed(1)),
+              pickRatePct,
               banRatePct: Number((banRaw <= 1 ? banRaw * 100 : banRaw).toFixed(1)),
               opggTier,
-              tier: mapOpggTier(opggTier, winRatePct),
+              tier: mapOpggTier(opggTier, winRatePct, pickRatePct),
               rank: Math.round(Number(o.rank ?? 99)),
             } as OpggLaneMetaEntry;
           })
