@@ -4409,34 +4409,64 @@ export function analyzeDraftComposition(
 
   const buildPickTags = (e: (typeof evaluated)[number], isWarning = false): string[] => {
     const tags: string[] = [];
-    if (e.countersEnemyName && e.counterMatchupWrPct) {
+
+    // 1. Matchup advantage or warning
+    if (isWarning && e.counteredByEnemyName) {
+      tags.push(`⚠️ Counter: ${e.counteredByEnemyName}`);
+    } else if (e.countersEnemyName && e.counterMatchupWrPct) {
       tags.push(`🎯 ${e.counterMatchupWrPct}% vs ${e.countersEnemyName}`);
     }
-    if (e.meta.isPinnedComfort) tags.push('⭐ Tu Pool');
-    if (e.meta.isTank) tags.push('🛡️ Frontline');
-    if (e.meta.damageProfile === 'AP') tags.push('✨ Daño AP');
-    else if (e.meta.damageProfile === 'AD') tags.push('⚔️ Daño AD');
-    else if (e.meta.damageProfile === 'HYBRID') tags.push('⚡ Híbrido');
-    if (e.meta.hasHardCC) tags.push('⛓️ CC Duro');
-    if (e.fitReasons.some((r) => r.includes('tanques'))) tags.push('🔥 Anti-Tanques');
 
-    if (isWarning) {
-      if (e.counteredByEnemyName) tags.push(`⚠️ Counter: ${e.counteredByEnemyName}`);
-      else if (e.recentGames >= 2 && e.personalWr !== null && e.personalWr < 45) {
-        tags.push(`⚠️ Tú: ${e.personalWr}% WR`);
+    // 2. Direct team composition need ("Por qué" for THIS team)
+    if (!isWarning) {
+      if (teamNeedsAp && (e.meta.damageProfile === 'AP' || e.meta.damageProfile === 'HYBRID')) {
+        tags.push('✨ Cubre AP');
+      } else if (teamNeedsAd && e.meta.damageProfile === 'AD') {
+        tags.push('⚔️ Cubre AD');
+      }
+      if (teamNeedsTank && e.meta.isTank) {
+        tags.push('🛡️ Falta Tanque');
+      } else if (teamNeedsCc && e.meta.hasHardCC) {
+        tags.push('⛓️ Suma CC');
+      }
+      if (e.fitReasons.some((r) => r.includes('tanques'))) {
+        tags.push('🔥 Anti-Tanques');
+      }
+    } else {
+      if (e.recentGames >= 2 && e.personalWr !== null && e.personalWr < 45) {
+        tags.push(`⚠️ Tú ${e.personalWr}% WR`);
       } else if (e.metaWr < 50) {
         tags.push('⚠️ WR bajo');
       }
       if (e.fitReasons.some((r) => r.includes('recarga'))) {
-        tags.push('⚠️ Recarga AD');
+        tags.push('⚠️ Exceso AD');
       }
-    } else if (e.personal && e.personal.masteryLevel > 0) {
-      tags.push(`⭐ M${e.personal.masteryLevel} (${formatPoints(e.personal.masteryPoints)})`);
-    } else if (e.recentGames >= 1 && e.personalWr !== null && e.personal) {
-      tags.push(`📊 Tú: ${e.personalWr}% (${e.personal.recentWins}V-${e.recentGames - e.personal.recentWins}D)`);
     }
 
-    return tags.slice(0, 4);
+    // 3. Account mastery / Pool / High ban proof
+    if (!isWarning) {
+      if (e.personal && e.personal.masteryLevel > 0) {
+        const myWrBit = e.recentGames >= 2 && e.personalWr !== null ? ` · ${e.personalWr}% Tú` : '';
+        tags.push(`⭐ M${e.personal.masteryLevel}${myWrBit}`);
+      } else if (e.recentGames >= 1 && e.personalWr !== null) {
+        tags.push(`📊 Tú ${e.personalWr}% WR`);
+      } else if (e.meta.isPinnedComfort) {
+        tags.push('📌 Tu Pool');
+      } else if (e.meta.banRatePct >= 12) {
+        tags.push(`🔥 ${e.meta.banRatePct}% Ban`);
+      }
+    }
+
+    // 4. Always ensure at least 1-2 clear identity tags
+    if (tags.length < 2) {
+      if (e.meta.isTank && !tags.some((t) => t.includes('Tanque'))) tags.push('🛡️ Tanque');
+      else if (e.meta.damageProfile === 'AP' && !tags.some((t) => t.includes('AP'))) tags.push('✨ Daño AP');
+      else if (e.meta.damageProfile === 'HYBRID') tags.push('⚡ Híbrido');
+      else if (e.meta.damageProfile === 'AD' && !tags.some((t) => t.includes('AD'))) tags.push('⚔️ Daño AD');
+      if (tags.length < 2 && e.meta.hasHardCC && !tags.some((t) => t.includes('CC'))) tags.push('⛓️ CC Duro');
+    }
+
+    return tags.slice(0, 3);
   };
 
   const toSuggestion = (
@@ -4473,30 +4503,31 @@ export function analyzeDraftComposition(
   const chosenNames = new Set<string>();
   const suggestedChampions: DraftSuggestionEntry[] = [];
 
-  // 1. PERSONAL_BEST: Champion the user plays/pinned + good meta/comp fit (crowned CONFORT + COUNTER if it beats lane rival!)
+  // 1. PERSONAL_BEST: Top comfort pick user plays/pinned + good meta/comp fit
   const bestPersonal = [...evaluated]
     .filter((e) => e.playedExperience && !e.isRiskyPersonal)
     .sort((a, b) => b.combinedPersonalMetaScore - a.combinedPersonalMetaScore)[0];
 
   if (bestPersonal) {
     chosenNames.add(bestPersonal.meta.name);
-    const whyFit = bestPersonal.fitReasons[0] ? ` y ${bestPersonal.fitReasons[0]}` : '';
+    const positiveReason = bestPersonal.fitReasons.find((r) => !r.includes('recarga') && !r.includes('countereado'));
+    const whyFit = positiveReason ? ` y ${positiveReason}` : '';
     const isComfortCounter = Boolean(bestPersonal.countersEnemyName && bestPersonal.counterMatchupWrPct);
     suggestedChampions.push(
       toSuggestion(
         bestPersonal,
         'PERSONAL_BEST',
         isComfortCounter ? '👑 CONFORT + COUNTER' : '👑 TU CONFORT',
-        `⭐ Confort · ${bestPersonal.metaWr}% WR · ${bestPersonal.meta.pickRatePct}% Pick · ${bestPersonal.meta.banRatePct}% Ban`,
+        `⭐ Confort · ${bestPersonal.metaWr}% WR · OP ${bestPersonal.meta.metaOpScore}`,
         isComfortCounter
-          ? `Lo dominas y castiga a ${bestPersonal.countersEnemyName} (${bestPersonal.counterMatchupWrPct}% WR).`
+          ? `Lo dominas y castiga a ${bestPersonal.countersEnemyName}.`
           : `Tu opción más segura${whyFit}.`,
         `Ya lo manejas (${bestPersonal.personalSummary})${whyFit}. Es tu opción más sólida y segura para ganar hoy.`,
       ),
     );
   }
 
-  // 2. COUNTER_PICK: Best direct counter against inferred lane rival (prefers user's pool if close!)
+  // 2. COUNTER_PICK: Up to 2 direct counters against inferred lane rival (prefers user's pool if close!)
   if (likelyLaneEnemy) {
     const counterCandidates = [...evaluated]
       .filter(
@@ -4510,40 +4541,42 @@ export function analyzeDraftComposition(
         const aScore = (a.counterMatchupWrPct ?? 50) * 3 + (a.playedExperience ? 6 : 0) + a.meta.metaOpScore * 0.2;
         const bScore = (b.counterMatchupWrPct ?? 50) * 3 + (b.playedExperience ? 6 : 0) + b.meta.metaOpScore * 0.2;
         return bScore - aScore;
-      });
-    const bestCounter = counterCandidates[0];
-    if (bestCounter && bestCounter.countersEnemyName && bestCounter.counterMatchupWrPct) {
+      })
+      .slice(0, 2);
+
+    for (const bestCounter of counterCandidates) {
+      if (!bestCounter.countersEnemyName || !bestCounter.counterMatchupWrPct) continue;
       chosenNames.add(bestCounter.meta.name);
       suggestedChampions.push(
         toSuggestion(
           bestCounter,
           'COUNTER_PICK',
-          `🎯 COUNTER VS ${bestCounter.countersEnemyName.toUpperCase()}`,
-          `🎯 Counter · ${bestCounter.counterMatchupWrPct}% vs ${bestCounter.countersEnemyName} · OP ${bestCounter.meta.metaOpScore}`,
-          `${bestCounter.counterMatchupWrPct}% WR en duelo vs ${bestCounter.countersEnemyName}${bestCounter.playedExperience ? ' (lo juegas)' : ''}.`,
+          `🎯 COUNTER`,
+          `🎯 ${bestCounter.counterMatchupWrPct}% vs ${bestCounter.countersEnemyName} · OP ${bestCounter.meta.metaOpScore}`,
+          `Gana el duelo vs ${bestCounter.countersEnemyName}${bestCounter.playedExperience ? ' y ya lo juegas' : ''}.`,
           `Counter directo contra ${bestCounter.countersEnemyName} (${bestCounter.counterMatchupWrPct}% WR en el matchup). Parche: ${bestCounter.metaWr}% WR · ${bestCounter.meta.pickRatePct}% Pick · ${bestCounter.meta.banRatePct}% Ban.`,
         ),
       );
     }
   }
 
-  // 3. META_BEST: Top 2 truly broken meta picks by OP Score (WR + Pick% + Ban%) + comp fit
+  // 3. META_BEST: Top 4 truly broken meta picks by OP Score (WR + Pick% + Ban%) + comp fit
   const bestMetaList = [...evaluated]
     .filter((e) => !chosenNames.has(e.meta.name) && !e.isRiskyPersonal)
     .sort((a, b) => b.pureMetaScore - a.pureMetaScore)
-    .slice(0, bestPersonal ? 2 : 3);
+    .slice(0, 4);
 
-  for (let i = 0; i < bestMetaList.length; i++) {
-    const bm = bestMetaList[i];
+  for (const bm of bestMetaList) {
     chosenNames.add(bm.meta.name);
-    const whyFit = bm.fitReasons.length > 0 ? bm.fitReasons.slice(0, 2).join(' y ') : 'domina el meta actual';
+    const cleanFit = bm.fitReasons.filter((r) => !r.includes('recarga') && !r.includes('countereado')).slice(0, 2);
+    const whyFit = cleanFit.length > 0 ? cleanFit.join(' + ') : 'domina el parche actual';
     suggestedChampions.push(
       toSuggestion(
         bm,
         'META_BEST',
         bm.meta.tier === 'S+' ? '🔥 ROTO S+' : `🔥 META ${bm.meta.tier}`,
-        `🔥 ${bm.meta.tier} · ${bm.metaWr}% WR · ${bm.meta.pickRatePct}% Pick · ${bm.meta.banRatePct}% Ban`,
-        `OP ${bm.meta.metaOpScore} · ${bm.metaWr}% WR / ${bm.meta.pickRatePct}% Pick / ${bm.meta.banRatePct}% Ban (${whyFit}).`,
+        `🔥 ${bm.meta.tier} · ${bm.metaWr}% WR · OP ${bm.meta.metaOpScore}`,
+        cleanFit.length > 0 ? `Fuerte en meta: ${whyFit}.` : 'Pick dominante del parche actual.',
         `Pick dominante del parche (${whyFit}). ${
           bm.playedExperience ? `Además ya tienes experiencia (${bm.personalSummary}).` : 'Úsalo si te sientes cómodo con su kit.'
         }`,
@@ -4551,30 +4584,38 @@ export function analyzeDraftComposition(
     );
   }
 
-  // 4. POOL_ALT: Up to 2 additional comfort picks from user's pool (Plan B)
+  // 4. POOL_ALT: Up to 3 additional comfort picks from user's pool
   const extraPersonalPool = [...evaluated]
     .filter((e) => !chosenNames.has(e.meta.name) && e.playedExperience && !e.isRiskyPersonal)
     .sort((a, b) => b.combinedPersonalMetaScore - a.combinedPersonalMetaScore)
-    .slice(0, 2);
+    .slice(0, 3);
 
   for (const pick of extraPersonalPool) {
     chosenNames.add(pick.meta.name);
+    const posReason = pick.fitReasons.find((r) => !r.includes('recarga') && !r.includes('countereado'));
     suggestedChampions.push(
       toSuggestion(
         pick,
         'POOL_ALT',
-        '🛡️ PLAN B',
+        '🛡️ TU POOL',
         `🛡️ Tu Pool · ${pick.metaWr}% WR · OP ${pick.meta.metaOpScore}`,
-        `También lo dominas${pick.fitReasons[0] ? ` y ${pick.fitReasons[0]}` : ''}.`,
-        `También lo tienes dominado (${pick.personalSummary})${
-          pick.fitReasons[0] ? ` y ${pick.fitReasons[0]}` : ''
-        }.`,
+        posReason ? `Lo manejas y ${posReason}.` : 'Confort sólido de tu pool.',
+        `También lo tienes dominado (${pick.personalSummary})${posReason ? ` y ${posReason}` : ''}.`,
       ),
     );
   }
 
-  // 5. Fill remaining non-warning slots up to 7 balancing missing AP / Frontline / CC
-  const TARGET_MAIN_PICKS = 7;
+  // 5. Check if there is a risky comfort pick to warn about (reserves 1 slot out of 12)
+  const riskyInPool = [...evaluated]
+    .filter((e) => !chosenNames.has(e.meta.name) && e.isRiskyPersonal)
+    .sort((a, b) => {
+      const aCounterBoost = a.isHardCountered ? 100000 : 0;
+      const bCounterBoost = b.isHardCountered ? 100000 : 0;
+      return bCounterBoost + (b.personal?.masteryPoints ?? 0) - (aCounterBoost + (a.personal?.masteryPoints ?? 0));
+    })[0];
+
+  // Fill remaining non-warning grid slots up to 11 (or 12 when no warning) balancing missing AP / Frontline / CC
+  const TARGET_MAIN_PICKS = riskyInPool ? 11 : 12;
   const pickHasAp = (e: (typeof evaluated)[number]) =>
     e.meta.damageProfile === 'AP' || e.meta.damageProfile === 'HYBRID';
   const pickHasTankOrCc = (e: (typeof evaluated)[number]) => e.meta.isTank || e.meta.hasHardCC;
@@ -4598,36 +4639,29 @@ export function analyzeDraftComposition(
 
     chosenNames.add(nextPick.meta.name);
     const isTopTier = nextPick.meta.tier === 'S+' || nextPick.meta.tier === 'S';
-    const whyFit = nextPick.fitReasons[0] ?? 'equilibra la comp';
+    const posReason =
+      nextPick.fitReasons.find((r) => !r.includes('recarga') && !r.includes('countereado')) ?? 'equilibra tu composición';
     suggestedChampions.push(
       toSuggestion(
         nextPick,
         isTopTier ? 'META_BEST' : 'POOL_ALT',
-        isTopTier ? `🔥 META ${nextPick.meta.tier}` : '🔄 ALTERNATIVA',
-        `OP ${nextPick.meta.metaOpScore} · ${nextPick.metaWr}% WR · ${nextPick.meta.pickRatePct}% Pick`,
-        nextPick.playedExperience ? `También lo dominas y ${whyFit}.` : `Opción sólida (${whyFit}).`,
+        isTopTier ? `🔥 META ${nextPick.meta.tier}` : '🔄 SINERGIA',
+        `OP ${nextPick.meta.metaOpScore} · ${nextPick.metaWr}% WR`,
+        nextPick.playedExperience ? `Lo manejas y ${posReason}.` : `Buena sinergia: ${posReason}.`,
         nextPick.playedExperience
-          ? `También lo tienes dominado (${nextPick.personalSummary}) y ${whyFit}.`
-          : `Buena alternativa para esta partida (${whyFit}).`,
+          ? `También lo tienes dominado (${nextPick.personalSummary}) y ${posReason}.`
+          : `Buena alternativa para esta partida (${posReason}).`,
       ),
     );
   }
 
   // 6. POOL_WARNING: Honest warning for risky / hard-countered champion in user's pool
-  const riskyInPool = [...evaluated]
-    .filter((e) => !chosenNames.has(e.meta.name) && e.isRiskyPersonal)
-    .sort((a, b) => {
-      const aCounterBoost = a.isHardCountered ? 100000 : 0;
-      const bCounterBoost = b.isHardCountered ? 100000 : 0;
-      return bCounterBoost + (b.personal?.masteryPoints ?? 0) - (aCounterBoost + (a.personal?.masteryPoints ?? 0));
-    })[0];
-
-  if (riskyInPool) {
+  if (riskyInPool && !chosenNames.has(riskyInPool.meta.name)) {
     const lowPersonalMsg = riskyInPool.counteredByEnemyName
-      ? `counter directo de ${riskyInPool.counteredByEnemyName} (${riskyInPool.counteredByWrPct}% WR en contra)`
+      ? `sufre vs ${riskyInPool.counteredByEnemyName} (${riskyInPool.counteredByWrPct}% en contra)`
       : riskyInPool.recentGames >= 2 && riskyInPool.personalWr !== null && riskyInPool.personalWr < 45
         ? `llevas ${riskyInPool.personalWr}% WR reciente`
-        : `tiene ${riskyInPool.metaWr}% WR global en ${myRole}`;
+        : `WR bajo en ${myRole} (${riskyInPool.metaWr}%)`;
     const badFitMsg = riskyInPool.fitReasons.find((r) => r.includes('recarga')) ?? 'encaja peor en esta composición';
 
     suggestedChampions.push(
@@ -4635,8 +4669,8 @@ export function analyzeDraftComposition(
         riskyInPool,
         'POOL_WARNING',
         '⚠️ EVITAR HOY',
-        `⚠️ Ojo en tu Pool · ${riskyInPool.metaWr}% WR · ${riskyInPool.fitScorePct}% Sinergia`,
-        `Arriesgado hoy: ${lowPersonalMsg}.`,
+        `⚠️ Evitar · ${riskyInPool.metaWr}% WR`,
+        `Arriesgado: ${lowPersonalMsg}.`,
         `Lo has jugado (${riskyInPool.personalSummary}), pero hoy es más arriesgado: ${lowPersonalMsg} y ${badFitMsg}.`,
       ),
     );

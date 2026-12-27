@@ -561,3 +561,45 @@ test('POST /api/profile/pool/toggle, /api/lcu/preselect-setup (Riot-safe), and /
     await server.stop();
   }
 });
+
+test('LcuConnectorService.hoverChampionInChampSelect hovers during PLANNING / pre-turn (isInProgress: false, id: 0) and ignores ban actions', async () => {
+  const patchService = new PatchSyncService();
+  const patchedCalls: Array<{ path: string; method?: string; body?: unknown }> = [];
+
+  const lcu = new LcuConnectorService(patchService, {
+    forceConnected: true,
+    customRequester: async <T>(p: string, method?: string, body?: unknown): Promise<T> => {
+      patchedCalls.push({ path: p, method, body });
+      if (p === '/lol-champ-select/v1/session') {
+        return {
+          localPlayerCellId: 0,
+          actions: [
+            [{ id: 7, actorCellId: 0, type: 'ban', championId: 0, completed: false, isInProgress: true }],
+            [{ id: 0, actorCellId: 0, type: 'pick', championId: 39, completed: false, isInProgress: false }],
+          ],
+          myTeam: [{ cellId: 0, championId: 0, championPickIntent: 39, assignedPosition: 'TOP', spell1Id: 4, spell2Id: 12 }],
+          theirTeam: [],
+          timer: { phase: 'PLANNING' },
+        } as T;
+      }
+      return undefined as T;
+    },
+  });
+
+  const res = await lcu.hoverChampionInChampSelect(516);
+  assert.equal(res.ok, true, 'Hover must succeed during PLANNING / non-inProgress pick action (including id: 0)');
+  const pickPatch = patchedCalls.find((c) => c.path === '/lol-champ-select/v1/session/actions/0' && c.method === 'PATCH');
+  assert.ok(pickPatch, 'Must PATCH pick action id 0, never skip id 0 or non-inProgress pick');
+  assert.equal((pickPatch.body as { championId?: number; completed?: boolean }).championId, 516);
+  assert.equal((pickPatch.body as { completed?: boolean }).completed, false);
+  assert.equal(
+    patchedCalls.some((c) => c.path === '/lol-champ-select/v1/session/actions/7'),
+    false,
+    'Must NEVER touch ban action id 7',
+  );
+  assert.equal(
+    patchedCalls.some((c) => c.path.includes('/my-selection')),
+    false,
+    'Must NOT call /my-selection with fake selectedChampionId',
+  );
+});

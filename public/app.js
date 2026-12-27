@@ -8,6 +8,8 @@ let wakeLock = null;
 let currentState = null;
 let homeData = null;
 let selectedHomeRole = localStorage.getItem('lol_copiloto_home_role') || 'ALL';
+let selectedCsFilter = 'ALL';
+let lastSelectedCsChamp = '';
 let lastHomeSummoner = null;
 
 // --- Strict Single-Channel Sequential Audio Queue (NEVER overlaps) ---
@@ -2157,6 +2159,19 @@ function renderState(state) {
     if (hoverBtn) {
       hoverBtn.textContent = hoverOn ? 'Hover manual: ON' : 'Hover manual: OFF';
     }
+    const quickHoverBtn = el('csQuickHoverToggleBtn');
+    if (quickHoverBtn) {
+      quickHoverBtn.textContent = hoverOn ? '🎯 Auto-Hover LoL: ON' : '🎯 Auto-Hover LoL: OFF';
+      quickHoverBtn.className = hoverOn
+        ? 'rounded-md border border-oro bg-oro/15 px-2.5 py-1 text-xs font-bold text-oro transition-colors'
+        : 'rounded-md border border-linea bg-panel px-2.5 py-1 text-xs font-bold text-suave transition-colors hover:border-oro/60 hover:text-texto';
+    }
+    const gridHint = el('csGridHint');
+    if (gridHint) {
+      gridHint.textContent = hoverOn
+        ? '⚡ Auto-Hover ACTIVO: 1 clic en cualquier tarjeta lo pre-selecciona en LoL y carga runas, hechizos y tienda (nunca fija solo).'
+        : 'Un clic = pre-carga runas, hechizos y tienda + copia nombre (activa Auto-Hover arriba para marcarlo directo en LoL).';
+    }
 
     const banner = el('autoSetupBanner');
     const bannerTxt = el('autoSetupText');
@@ -2223,65 +2238,147 @@ function renderState(state) {
       }
     }
 
-    // Opciones interactivas (clic = pre-cargar runas, hechizos y tienda sin auto-lock)
+    // Cuadrícula visual de opciones interactivas (1 clic = Hover opcional + pre-carga de runas, hechizos y tienda)
     const hoverEnabled = state.allowManualLcuHover === true;
-    el('csSuggestions').innerHTML = (rec?.suggestedChampions || [])
+    const allSuggestions = rec?.suggestedChampions || [];
+    const filteredSuggestions = allSuggestions.filter((pick) => {
+      if (selectedCsFilter === 'POOL') {
+        return pick.category === 'PERSONAL_BEST' || pick.category === 'POOL_ALT' || pick.category === 'POOL_WARNING' || pick.isPinnedComfort;
+      }
+      if (selectedCsFilter === 'META') {
+        return pick.category === 'COUNTER_PICK' || pick.category === 'META_BEST';
+      }
+      return true;
+    });
+    const visibleSuggestions = filteredSuggestions.length > 0 ? filteredSuggestions : allSuggestions;
+
+    const csTitle = el('csSuggestionsTitle');
+    if (csTitle) {
+      csTitle.textContent = `Tus mejores opciones (${visibleSuggestions.length})`;
+    }
+    el('csFilterBar')?.querySelectorAll('[data-cs-filter]').forEach((b) => {
+      const active = b.getAttribute('data-cs-filter') === selectedCsFilter;
+      b.className = active
+        ? 'rounded px-2 py-1 bg-acento text-fondo'
+        : 'rounded px-2 py-1 text-suave hover:text-texto';
+    });
+
+    const activeHoverName = (cs.localChampionName && cs.localChampionName !== 'Sin elegir' ? cs.localChampionName : '') || lastSelectedCsChamp;
+
+    el('csSuggestions').innerHTML = visibleSuggestions
       .map((pick, idx) => {
-        const on = idx === 0;
         const isWarn = pick.category === 'POOL_WARNING';
-        const borderCls = isWarn
-          ? 'border-peligro/60 bg-panel/40'
-          : pick.category === 'COUNTER_PICK'
-            ? 'border-oro/70 bg-panel'
-            : on
-              ? 'border-acento bg-panel'
-              : 'border-linea hover:border-acento/60';
-        const lblCls = isWarn
+        const isCurrentHover = activeHoverName && activeHoverName.toLowerCase() === pick.name.toLowerCase();
+        const isTopPick = idx === 0 && !isWarn;
+
+        const borderCls = isCurrentHover
+          ? 'border-acento bg-panel ring-1 ring-acento/50'
+          : isWarn
+            ? 'border-peligro/50 bg-panel/30 hover:border-peligro'
+            : pick.category === 'COUNTER_PICK'
+              ? 'border-oro/60 bg-panel/80 hover:border-oro'
+              : isTopPick
+                ? 'border-acento/70 bg-panel/80 hover:border-acento'
+                : 'border-linea bg-panel/50 hover:border-acento/60 hover:bg-panel';
+
+        const catCls = isWarn
           ? 'text-peligro'
           : pick.category === 'COUNTER_PICK'
             ? 'text-oro'
-            : on
+            : pick.category === 'PERSONAL_BEST'
               ? 'text-acento'
-              : 'text-suave';
-        const statsParts = [`WR ${pick.metaWinratePct}%`];
-        if (pick.pickRatePct != null) statsParts.push(`Pick ${pick.pickRatePct}%`);
-        if (pick.banRatePct != null) statsParts.push(`Ban ${pick.banRatePct}%`);
-        if (pick.metaOpScore != null) statsParts.push(`OP ${pick.metaOpScore}`);
-        if (pick.estimatedWinProbPct != null) statsParts.push(`Prob ${pick.estimatedWinProbPct}%`);
-        const counterPill = pick.countersEnemyName && pick.counterMatchupWrPct
-          ? `<span class="rounded bg-acento/15 px-1.5 py-0.5 text-[11px] font-bold text-acento">🎯 ${pick.counterMatchupWrPct}% vs ${pick.countersEnemyName}</span>`
-          : pick.counteredByEnemyName
-            ? `<span class="rounded bg-peligro/15 px-1.5 py-0.5 text-[11px] font-bold text-peligro">⚠️ Counter: ${pick.counteredByEnemyName}</span>`
-            : '';
-        const hoverBtnHtml = hoverEnabled && !isWarn
-          ? `<button type="button" data-hover-champ="${pick.name}" class="mt-1.5 rounded border border-oro/50 bg-fondo px-2 py-0.5 text-[11px] font-bold text-oro hover:bg-oro/10">Pre-seleccionar en LoL (Hover)</button>`
-          : '';
+              : pick.category === 'META_BEST'
+                ? 'text-amber-300'
+                : 'text-sky-300';
+
+        const tierBg =
+          pick.tier === 'S+'
+            ? 'bg-oro text-fondo'
+            : pick.tier === 'S'
+              ? 'bg-acento text-fondo'
+              : 'bg-fondo/90 text-suave border border-linea';
+
+        const wrColor =
+          pick.metaWinratePct >= 51.5
+            ? 'text-acento border-acento/30 bg-acento/10'
+            : pick.metaWinratePct < 49.8
+              ? 'text-peligro border-peligro/30 bg-peligro/10'
+              : 'text-texto border-linea bg-fondo/70';
+
+        const opVal = pick.metaOpScore != null ? pick.metaOpScore : null;
+        const opColor =
+          opVal != null && opVal >= 74
+            ? 'text-oro border-oro/30 bg-oro/10'
+            : 'text-suave border-linea bg-fondo/70';
+
+        const reasonChips = (pick.tags || [])
+          .slice(0, 3)
+          .map((t) => {
+            const chipTone = t.includes('⚠️')
+              ? 'border-peligro/40 bg-peligro/10 text-peligro'
+              : t.includes('🎯')
+                ? 'border-oro/40 bg-oro/10 text-oro'
+                : t.includes('Cubre') || t.includes('Falta') || t.includes('Suma') || t.includes('Anti-')
+                  ? 'border-acento/35 bg-acento/10 text-acento'
+                  : 'border-linea bg-fondo/70 text-texto/90';
+            return `<span class="rounded border px-1.5 py-0.5 text-[10.5px] font-semibold leading-none ${chipTone}">${t}</span>`;
+          })
+          .join('');
+
+        const stateBadge =
+          cs.localChampionName && cs.localChampionName.toLowerCase() === pick.name.toLowerCase()
+            ? '<span class="shrink-0 rounded bg-acento/20 px-1.5 py-0.5 text-[10px] font-bold text-acento">✓ En LoL</span>'
+            : hoverEnabled && !isWarn
+              ? '<span class="shrink-0 rounded border border-oro/30 px-1.5 py-0.5 text-[10px] font-semibold text-oro/90">Hover</span>'
+              : '';
+
         return `
-          <div role="button" tabindex="0" data-preselect-champ="${pick.name}" class="flex w-full cursor-pointer items-start gap-3 rounded-lg border-2 p-2.5 text-left transition-colors ${borderCls}">
-            <img src="${pick.iconUrl || champIconUrl(pick.name)}" alt="" class="size-12 rounded-md" />
-            <span class="min-w-0 flex-1">
-              <span class="flex flex-wrap items-baseline justify-between gap-x-2">
-                <b class="text-[17px] leading-tight">${pick.name}</b>
-                <span class="text-[12px] font-bold ${lblCls}">${pick.categoryLabel || ''}</span>
-              </span>
-              <span class="mt-0.5 block text-[11px] font-semibold text-suave">${statsParts.join(' · ')}</span>
-              ${counterPill ? `<span class="mt-1 inline-block">${counterPill}</span>` : ''}
-              <span class="mt-0.5 block text-sm leading-snug text-suave">${pick.shortWhy || pick.reason || ''}</span>
-              ${hoverBtnHtml}
-            </span>
+          <div
+            role="button"
+            tabindex="0"
+            data-preselect-champ="${pick.name}"
+            data-preselect-warn="${isWarn ? '1' : '0'}"
+            class="group flex cursor-pointer flex-col justify-between gap-2 rounded-lg border p-2.5 text-left transition-all active:scale-[0.99] ${borderCls}"
+          >
+            <div class="flex items-center gap-2.5">
+              <div class="relative shrink-0">
+                <img src="${pick.iconUrl || champIconUrl(pick.name)}" alt="" class="size-11 rounded-md object-cover" />
+                <span class="absolute -bottom-1 -right-1 rounded px-1 py-0.2 text-[10px] font-extrabold leading-tight ${tierBg}">${pick.tier}</span>
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1.5">
+                  <b class="truncate text-[15px] leading-tight text-texto">${pick.name}</b>
+                  ${stateBadge}
+                </div>
+                <span class="mt-0.5 block truncate text-[11px] font-bold ${catCls}">${pick.categoryLabel || ''}</span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-1 text-center font-num text-[11px] font-bold">
+              <span class="rounded border px-1 py-0.5 ${wrColor}">${pick.metaWinratePct}% WR</span>
+              <span class="rounded border px-1 py-0.5 ${opColor}">${opVal != null ? `OP ${opVal}` : `${pick.pickRatePct ?? '—'}% Pick`}</span>
+              <span class="rounded border border-linea bg-fondo/70 px-1 py-0.5 text-texto">${pick.estimatedWinProbPct != null ? `Prob ${pick.estimatedWinProbPct}%` : `Fit ${pick.fitScorePct}%`}</span>
+            </div>
+
+            <div class="space-y-1">
+              <div class="flex flex-wrap gap-1">${reasonChips}</div>
+              <p class="line-clamp-2 text-[11.5px] leading-snug text-suave">${pick.shortWhy || ''}</p>
+            </div>
           </div>`;
       })
       .join('');
 
     el('csSuggestions').querySelectorAll('[data-preselect-champ]').forEach((card) => {
-      card.addEventListener('click', () => {
-        void triggerPreselectSetup(card.dataset.preselectChamp, cs.localAssignedPosition);
-      });
-    });
-    el('csSuggestions').querySelectorAll('[data-hover-champ]').forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        void triggerManualHover(btn.dataset.hoverChamp);
+      const activate = () => {
+        const isWarn = card.dataset.preselectWarn === '1';
+        void handleChampCardSelect(card.dataset.preselectChamp, cs.localAssignedPosition, isWarn);
+      };
+      card.addEventListener('click', activate);
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          activate();
+        }
       });
     });
 
@@ -2501,7 +2598,7 @@ el('toggleAutoSpellsBtn').addEventListener('click', async () => {
   if (data.state) renderState(data.state);
 });
 
-el('toggleManualHoverBtn')?.addEventListener('click', async () => {
+async function toggleManualHoverSetting() {
   const nextVal = !(currentState?.allowManualLcuHover === true);
   const res = await fetch('/api/settings/autopilot', {
     method: 'POST',
@@ -2510,6 +2607,25 @@ el('toggleManualHoverBtn')?.addEventListener('click', async () => {
   });
   const data = await res.json();
   if (data.state) renderState(data.state);
+  showCsFeedback(
+    nextVal
+      ? '🎯 Auto-Hover activado: toca cualquier campeón para pre-seleccionarlo en LoL (sin fijar) y cargar sus runas/tienda.'
+      : '🔒 Auto-Hover desactivado: tocar una tarjeta solo pre-carga runas, hechizos y tienda.',
+  );
+}
+
+el('toggleManualHoverBtn')?.addEventListener('click', () => {
+  void toggleManualHoverSetting();
+});
+el('csQuickHoverToggleBtn')?.addEventListener('click', () => {
+  void toggleManualHoverSetting();
+});
+
+el('csFilterBar')?.querySelectorAll('[data-cs-filter]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    selectedCsFilter = btn.getAttribute('data-cs-filter') || 'ALL';
+    if (currentState) renderState(currentState);
+  });
 });
 
 function showCsFeedback(text, isError = false) {
@@ -2517,48 +2633,60 @@ function showCsFeedback(text, isError = false) {
   if (!fb) return;
   fb.textContent = text;
   fb.className = isError
-    ? 'mx-auto mb-2 max-w-md rounded-md border border-peligro/50 bg-fondo px-3 py-1.5 text-center text-xs font-semibold text-peligro'
-    : 'mx-auto mb-2 max-w-md rounded-md border border-acento/40 bg-fondo px-3 py-1.5 text-center text-xs font-semibold text-acento';
+    ? 'mx-auto mb-2 max-w-xl rounded-md border border-peligro/50 bg-fondo px-3 py-1.5 text-center text-xs font-semibold text-peligro'
+    : 'mx-auto mb-2 max-w-xl rounded-md border border-acento/40 bg-fondo px-3 py-1.5 text-center text-xs font-semibold text-acento';
   fb.classList.remove('hidden');
 }
 
-async function triggerPreselectSetup(championName, role) {
+async function handleChampCardSelect(championName, role, isWarn = false) {
   if (!championName) return;
+  lastSelectedCsChamp = championName;
+  if (currentState) renderState(currentState);
+
   try {
     await navigator.clipboard?.writeText(championName).catch(() => {});
-    showCsFeedback(`⏳ Preparando runas, tienda y hechizos para ${championName}...`);
-    const res = await fetch('/api/lcu/preselect-setup', {
+    const shouldHover = currentState?.allowManualLcuHover === true && !isWarn;
+    showCsFeedback(
+      shouldHover
+        ? `⏳ Marcando Hover de ${championName} en LoL y cargando runas, tienda y hechizos...`
+        : `⏳ Preparando runas, tienda y hechizos para ${championName}...`,
+    );
+
+    const setupPromise = fetch('/api/lcu/preselect-setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ championName, role }),
-    });
-    const data = await res.json();
-    showCsFeedback(
-      data.ok
-        ? `✅ ${data.message} (Nombre copiado)`
-        : `⚠️ ${data.message || data.error || 'No se pudo pre-cargar.'}`,
-      !data.ok,
-    );
-  } catch {
-    showCsFeedback('⚠️ Error de red al pre-cargar configuración.', true);
-  }
-}
+    }).then((r) => r.json());
 
-async function triggerManualHover(championName) {
-  if (!championName) return;
-  try {
-    const res = await fetch('/api/lcu/hover', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ championName }),
-    });
-    const data = await res.json();
+    const hoverPromise = shouldHover
+      ? fetch('/api/lcu/hover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ championName }),
+        }).then((r) => r.json())
+      : Promise.resolve(null);
+
+    const [setupData, hoverData] = await Promise.all([setupPromise, hoverPromise]);
+
+    if (hoverData) {
+      if (hoverData.ok && setupData.ok) {
+        showCsFeedback(`🎯 ${hoverData.message} · ✅ Runas y tienda listas.`);
+      } else if (!hoverData.ok && setupData.ok) {
+        showCsFeedback(`⚠️ ${hoverData.message || hoverData.error} (Runas/tienda listas y nombre copiado)`, true);
+      } else {
+        showCsFeedback(`⚠️ ${hoverData.message || setupData.message || 'No se pudo completar en LoL.'}`, true);
+      }
+      return;
+    }
+
     showCsFeedback(
-      data.ok ? `🎯 ${data.message}` : `⚠️ ${data.message || data.error || 'Hover no disponible.'}`,
-      !data.ok,
+      setupData.ok
+        ? `✅ ${setupData.message} (Nombre copiado)`
+        : `⚠️ ${setupData.message || setupData.error || 'No se pudo pre-cargar.'}`,
+      !setupData.ok,
     );
   } catch {
-    showCsFeedback('⚠️ Error de red al enviar Hover.', true);
+    showCsFeedback('⚠️ Error de red al sincronizar con LoL.', true);
   }
 }
 

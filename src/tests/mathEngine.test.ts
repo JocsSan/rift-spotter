@@ -2463,6 +2463,23 @@ test('buildHomeDashboard demotes low-pick off-role outliers even with stale cach
   assert.ok((thresh.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
 });
 
+test('analyzeDraftComposition returns expanded 10-12 grid options with clean non-repetitive shortWhy and accurate CC tags', () => {
+  const cs = getDemoScenario('champ_select_demo').champSelect!;
+  const rec = analyzeDraftComposition(cs, patchService);
+  assert.ok(
+    rec.suggestedChampions.length >= 10 && rec.suggestedChampions.length <= 12,
+    `Expected 10-12 grid options in Champ Select, got ${rec.suggestedChampions.length}`,
+  );
+  for (const s of rec.suggestedChampions) {
+    assert.equal(
+      /OP \d+ · \d+% WR/.test(s.shortWhy),
+      false,
+      `shortWhy for ${s.name} must not repeat raw OP/WR stat block: "${s.shortWhy}"`,
+    );
+    assert.ok(s.tags.length >= 1 && s.tags.length <= 3);
+  }
+});
+
 
 
 

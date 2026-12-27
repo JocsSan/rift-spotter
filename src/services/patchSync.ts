@@ -327,13 +327,66 @@ export class PatchSyncService {
     }
   }
 
+  private static readonly NO_HARD_CC_DERIVED_KEYS = new Set([
+    'teemo',
+    'kayle',
+    'vladimir',
+    'ezreal',
+    'katarina',
+    'nidalee',
+    'corki',
+    'kassadin',
+    'karthus',
+    'kogmaw',
+    'rumble',
+    'gwen',
+    'akali',
+    'gangplank',
+    'smolder',
+    'kaisa',
+    'lucian',
+    'missfortune',
+    'sivir',
+    'zeri',
+    'drmundo',
+    'fiora',
+    'illaoi',
+    'nasus',
+    'tryndamere',
+    'shyvana',
+    'masteryi',
+    'olaf',
+    'zed',
+    'talon',
+    'naafiri',
+  ]);
+
+  private static readonly AP_DERIVED_OVERRIDE_KEYS = new Set([
+    'teemo',
+    'kayle',
+    'gwen',
+    'rumble',
+    'katarina',
+    'akali',
+    'vladimir',
+    'karthus',
+    'kassadin',
+    'nidalee',
+    'evelynn',
+    'elise',
+    'singed',
+    'shyvana',
+  ]);
+
   private deriveChampionTags(champ: PatchChampion, merakiJson: Record<string, unknown> | null): ChampionTacticalTags {
+    const keyNorm = normalizeKey(champ.id);
     const ddragonTags = champ.tags;
     const primaryTag = ddragonTags[0] ?? 'Fighter';
     let damageProfile: DamageProfile = 'AD';
     // Only mark pure Tanks (primary tag 'Tank') as isTank; Fighters with secondary 'Tank' (Urgot, Darius, Garen) are AD Bruisers!
-    const isTank = primaryTag === 'Tank';
+    const isTank = primaryTag === 'Tank' && keyNorm !== 'drmundo';
     if (isTank) damageProfile = 'TANK';
+    else if (PatchSyncService.AP_DERIVED_OVERRIDE_KEYS.has(keyNorm)) damageProfile = 'AP';
     else if (primaryTag === 'Support' && !ddragonTags.includes('Mage')) damageProfile = 'UTILITY';
     else if (primaryTag === 'Mage') damageProfile = 'AP';
     else damageProfile = 'AD';
@@ -349,15 +402,19 @@ export class PatchSyncService {
       }
     }
 
+    const hasHardCC =
+      !PatchSyncService.NO_HARD_CC_DERIVED_KEYS.has(keyNorm) &&
+      (isTank || ddragonTags.includes('Support') || primaryTag === 'Mage');
+
     return {
-      championKey: normalizeKey(champ.id),
+      championKey: keyNorm,
       name: champ.name,
       damageProfile,
-      hasHardCC: isTank || ddragonTags.includes('Support') || ddragonTags.includes('Mage'),
+      hasHardCC,
       hasMobility: ddragonTags.includes('Assassin'),
       highHealing: false,
       isTank,
-      scaling: ddragonTags.includes('Marksman') ? 'LATE' : 'MID',
+      scaling: ddragonTags.includes('Marksman') || keyNorm === 'kayle' ? 'LATE' : 'MID',
       roles,
     };
   }
