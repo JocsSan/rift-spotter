@@ -22,6 +22,7 @@ interface RawLcuSlot {
 }
 
 interface RawLcuAction {
+  id?: number;
   actorCellId?: number;
   championId?: number;
   type?: string;
@@ -494,5 +495,144 @@ export class LcuConnectorService extends EventEmitter {
     });
 
     return { ok: true, message: 'Hechizos ajustados.' };
+  }
+
+  /**
+   * Optional manual hover ONLY (NEVER auto-locks: completed is hardcoded to false).
+   * Supports active Draft turn (isInProgress: true), Draft PLANNING / pre-turn Pick Intent
+   * and Blind/Practice/Custom pick actions (isInProgress: false), plus ARAM bench swaps.
+   * Never touches 'ban' actions and never fakes success via /my-selection.
+   */
+  async hoverChampionInChampSelect(championId: number): Promise<{ ok: boolean; message: string }> {
+    const champ = this.patchService.getChampionByNumericId(championId);
+    const champName = champ?.name ?? `Champ#${championId}`;
+
+    if (this.mockChampSelect && !this.connected) {
+      this.mockChampSelect = {
+        ...this.mockChampSelect,
+        localChampionId: championId,
+        localChampionName: champName,
+        myTeam: this.mockChampSelect.myTeam.map((s) =>
+          s.isLocalPlayer ? { ...s, championId, championName: champName } : s,
+        ),
+      };
+      this.emit('champSelectUpdate', this.getChampSelectState());
+      return { ok: true, message: `[Demo] Pre-seleccionado (Hover): ${champName}.` };
+    }
+
+    if (!this.connected) {
+      return { ok: false, message: 'Cliente de LoL no detectado.' };
+    }
+
+    const session = await this.lcuRequest<
+      RawLcuSession & { benchEnabled?: boolean; benchChampions?: Array<{ championId?: number }> }
+    >('/lol-champ-select/v1/session');
+    const localCell = session.localPlayerCellId ?? -1;
+
+    let activePickActionId: number | null = null;
+    let pendingPickActionId: number | null = null;
+    let hasCompletedPick = false;
+    let hasActiveBanTurn = false;
+
+    for (const group of session.actions ?? []) {
+      for (const act of group ?? []) {
+        if (act.actorCellId !== localCell) continue;
+        if (act.type === 'ban' && !act.completed && act.isInProgress) {
+          hasActiveBanTurn = true;
+        }
+        if (act.type === 'pick') {
+          if (act.completed) {
+            hasCompletedPick = true;
+          } else if (typeof act.id === 'number') {
+            if (act.isInProgress && activePickActionId === null) {
+              activePickActionId = act.id;
+            } else if (pendingPickActionId === null) {
+              pendingPickActionId = act.id;
+            }
+          }
+        }
+      }
+    }
+
+    const targetActionId = activePickActionId ?? pendingPickActionId;
+    const isTurnNow = activePickActionId !== null;
+
+    if (targetActionId !== null) {
+      try {
+        try {
+          await this.lcuRequest(`/lol-champ-select/v1/session/actions/${targetActionId}`, 'PATCH', {
+            championId,
+            completed: false,
+          });
+        } catch (firstErr) {
+          if (!isTurnNow) {
+            // Some LCU phases accept { championId } without 'completed' for pre-turn pick intent
+            await this.lcuRequest(`/lol-champ-select/v1/session/actions/${targetActionId}`, 'PATCH', {
+              championId,
+            });
+          } else {
+            throw firstErr;
+          }
+        }
+
+        const refreshed = await this.lcuRequest<RawLcuSession>('/lol-champ-select/v1/session').catch(() => null);
+        if (refreshed) {
+          this.champSelectState = this.mapSession(refreshed);
+          this.emit('champSelectUpdate', this.champSelectState);
+        }
+
+        return {
+          ok: true,
+          message: isTurnNow
+            ? `Pre-seleccionado en LoL: ${champName} (confirma "Fijar" en el cliente).`
+            : `Intención (Hover) marcada en LoL: ${champName}.`,
+        };
+      } catch {
+        const pickable = await this.lcuRequest<number[]>('/lol-champ-select/v1/pickable-champion-ids').catch(
+          () => null,
+        );
+        if (Array.isArray(pickable) && pickable.length > 0 && !pickable.includes(championId)) {
+          return {
+            ok: false,
+            message: `${champName} no está disponible en LoL (no comprado, o ya elegido/baneado).`,
+          };
+        }
+        if (hasActiveBanTurn) {
+          return {
+            ok: false,
+            message: `Termina tu turno de BAN en LoL primero; runas y tienda de ${champName} ya están listas.`,
+          };
+        }
+        return {
+          ok: false,
+          message: `LoL aún no permite Hover en esta sub-fase; runas y tienda de ${champName} ya quedaron listas.`,
+        };
+      }
+    }
+
+    if (hasCompletedPick) {
+      return {
+        ok: false,
+        message: 'Ya fijaste tu campeón en LoL; solo se actualizaron runas y tienda.',
+      };
+    }
+
+    if (
+      session.benchEnabled &&
+      Array.isArray(session.benchChampions) &&
+      session.benchChampions.some((b) => b.championId === championId)
+    ) {
+      try {
+        await this.lcuRequest(`/lol-champ-select/v1/session/bench/swap/${championId}`, 'POST');
+        return { ok: true, message: `Cambiado desde la banca en LoL: ${champName}.` };
+      } catch {
+        // fall through
+      }
+    }
+
+    return {
+      ok: false,
+      message: `Esta cola no soporta Hover automático; nombre copiado y runas/tienda de ${champName} listas.`,
+    };
   }
 }

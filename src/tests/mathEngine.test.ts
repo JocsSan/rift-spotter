@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deduplicateExclusiveItemList, hasMutualExclusivityConflict } from '../engine/itemExclusivity.js';
 import {
+  analyzeChampionPool,
   analyzeDraftComposition,
   buildDeterministicFallbackAdvice,
+  buildEffectiveChampionPool,
   buildGameMathSnapshot,
   buildHomeDashboard,
   computeBuildRoute,
   computeCandidateItems,
   computeLanePowerDeltas,
+  computeMetaOpScore,
   computeThreatAnalysis,
+  inferEnemyDraftLaneRival,
   isPlayerFullBuild,
   resolveTeamRoles,
 } from '../engine/mathEngine.js';
@@ -20,7 +24,7 @@ import {
 } from '../engine/runeAndBuildBuilder.js';
 import { buildSkillOrderPlan } from '../engine/skillOrderBuilder.js';
 import { getDemoScenario } from '../services/mockScenarios.js';
-import { parseOpggConstructorText } from '../services/opggMetaService.js';
+import { OpggMetaService, parseOpggConstructorText, type OpggChampionBuild } from '../services/opggMetaService.js';
 import { PatchSyncService } from '../services/patchSync.js';
 import { PlayerStatsSyncService } from '../services/playerStatsSync.js';
 import type { LiveGameData, Role } from '../types/lol.js';
@@ -2285,6 +2289,195 @@ test('computeTowerState parses Season 16 Riot Turret_TOrder/Turret_TChaos_L{0|1|
   assert.equal(snap.towerState.byLane.MIDDLE.allyDown, 2);
   assert.equal(snap.towerState.byLane.BOTTOM.allyT1Alive, false);
   assert.equal(snap.towerState.byLane.BOTTOM.enemyT1Alive, false);
+});
+
+test('computeMetaOpScore rewards high WR + Pick + Ban over low-pick OTP outliers', () => {
+  const opMeta = computeMetaOpScore({ winRatePct: 52.8, pickRatePct: 14.5, banRatePct: 28.0, opggTier: 0 });
+  const nicheOtp = computeMetaOpScore({ winRatePct: 53.0, pickRatePct: 0.6, banRatePct: 0.4, opggTier: 3 });
+  assert.ok(opMeta >= 85, `Expected broken S+ meta OP score >= 85, got ${opMeta}`);
+  assert.ok(opMeta > nicheOtp + 20, `Expected broken meta (${opMeta}) to clearly beat low-pick OTP (${nicheOtp})`);
+});
+
+test('analyzeDraftComposition includes live OP.GG meta champs outside static 63 and picks offensive COUNTER_PICK', () => {
+  const baseCs = getDemoScenario('champ_select_demo').champSelect!;
+  const topCs = {
+    ...baseCs,
+    localAssignedPosition: 'TOP' as Role,
+    localChampionId: 0,
+    localChampionName: 'Sin elegir',
+    myTeam: baseCs.myTeam.map((s) => (s.isLocalPlayer ? { ...s, assignedPosition: 'TOP' as Role, championId: 0, championName: 'Sin elegir' } : s)),
+    theirTeam: [
+      { cellId: 10, championId: 122, championName: 'Darius', assignedPosition: 'UNKNOWN' as Role, spell1Id: 4, spell2Id: 12, isLocalPlayer: false },
+    ],
+  };
+
+  const fakeOpgg = new OpggMetaService();
+  fakeOpgg.isLiveMetaLoaded = () => true;
+  fakeOpgg.getLaneMeta = (role) =>
+    role === 'TOP'
+      ? [
+          { championName: 'Ambessa', role: 'TOP', play: 25000, winRatePct: 52.9, pickRatePct: 13.8, banRatePct: 31.2, opggTier: 0, tier: 'S+', rank: 1 },
+          { championName: 'Kayle', role: 'TOP', play: 14000, winRatePct: 52.1, pickRatePct: 5.5, banRatePct: 3.1, opggTier: 1, tier: 'S', rank: 2 },
+          { championName: 'Darius', role: 'TOP', play: 22000, winRatePct: 51.2, pickRatePct: 9.2, banRatePct: 18.0, opggTier: 1, tier: 'S', rank: 3 },
+        ]
+      : [];
+  fakeOpgg.getChampionLaneMeta = (name, role) => {
+    const list = fakeOpgg.getLaneMeta(role ?? 'TOP');
+    return list.find((e) => e.championName.toLowerCase() === name.toLowerCase());
+  };
+  fakeOpgg.getChampionBuild = (name, role) => {
+    if (name === 'Darius' && role === 'TOP') {
+      return {
+        championName: 'Darius',
+        role: 'TOP',
+        source: 'opgg',
+        fetchedAt: new Date().toISOString(),
+        starterIds: [1055],
+        bootsId: 3047,
+        coreItemIds: [3071],
+        fourthItemIds: [],
+        fifthItemIds: [],
+        runePage: null,
+        skillOrder: [],
+        summonerSpellIds: null,
+        weakCounters: [{ championName: 'Kayle', myWinRatePct: 44.8, counterWinRatePct: 55.2, play: 1200 }],
+        strongCounters: [{ championName: 'Garen', myWinRatePct: 55.4, counterWinRatePct: 44.6, play: 1500 }],
+      } satisfies OpggChampionBuild;
+    }
+    return null;
+  };
+
+  const fakeStats = new PlayerStatsSyncService(patchService);
+  fakeStats.getSnapshot = () => ({
+    summonerName: 'Tester',
+    puuid: 'p1',
+    syncedAt: new Date().toISOString(),
+    champions: {
+      garen: {
+        championId: 86,
+        championName: 'Garen',
+        masteryLevel: 10,
+        masteryPoints: 85000,
+        recentGames: 6,
+        recentWins: 4,
+        recentWinratePct: 67,
+        avgKda: '5.0/2.0/3.0',
+        riftGames: 6,
+      },
+    },
+  });
+  fakeStats.getChampionPersonalStats = (n) => fakeStats.getSnapshot()?.champions[n.toLowerCase().replace(/[^a-z0-9]/g, '')];
+
+  const rival = inferEnemyDraftLaneRival(topCs, 'TOP', patchService, fakeOpgg);
+  assert.equal(rival?.championName, 'Darius');
+
+  const rec = analyzeDraftComposition(topCs, patchService, fakeStats, fakeOpgg);
+  assert.equal(rec.likelyLaneEnemy?.championName, 'Darius');
+  assert.ok(rec.suggestedChampions.some((s) => s.name === 'Ambessa' && s.category === 'META_BEST'), 'Ambessa from live OP.GG meta must appear as META_BEST');
+  const counterPick = rec.suggestedChampions.find((s) => s.category === 'COUNTER_PICK');
+  assert.ok(counterPick, 'Expected offensive COUNTER_PICK against Darius');
+  assert.equal(counterPick.name, 'Kayle');
+  assert.equal(counterPick.counterMatchupWrPct, 55.2);
+  const warning = rec.suggestedChampions.find((s) => s.name === 'Garen');
+  assert.equal(warning?.category, 'POOL_WARNING', 'Hard-countered comfort pick Garen must be warned as POOL_WARNING');
+  assert.equal(warning?.counteredByEnemyName, 'Darius');
+});
+
+test('buildEffectiveChampionPool auto-derives from account history and analyzeChampionPool returns OP suggestedAdditions', () => {
+  const fakeStats = new PlayerStatsSyncService(patchService);
+  fakeStats.getSnapshot = () => ({
+    summonerName: 'Tester',
+    puuid: 'p1',
+    syncedAt: new Date().toISOString(),
+    champions: {
+      mordekaiser: { championId: 82, championName: 'Mordekaiser', masteryLevel: 8, masteryPoints: 60000, recentGames: 5, recentWins: 3, recentWinratePct: 60, avgKda: '6/3/5', riftGames: 5 },
+      darius: { championId: 122, championName: 'Darius', masteryLevel: 6, masteryPoints: 35000, recentGames: 4, recentWins: 2, recentWinratePct: 50, avgKda: '5/4/3', riftGames: 4 },
+    },
+  });
+
+  const poolAuto = buildEffectiveChampionPool(
+    { mainRoles: ['TOP'], championPool: { TOP: ['Garen'] }, poolCustomizedRoles: [], autoVoiceOnBase: true, recentHistory: [] },
+    fakeStats,
+    patchService,
+  );
+  assert.deepEqual(poolAuto.TOP, ['Mordekaiser', 'Darius'], 'Auto pool should derive real account TOP mains');
+
+  const poolPinned = buildEffectiveChampionPool(
+    { mainRoles: ['TOP'], championPool: { TOP: ['Ornn'] }, poolCustomizedRoles: ['TOP'], autoVoiceOnBase: true, recentHistory: [] },
+    fakeStats,
+    patchService,
+  );
+  assert.deepEqual(poolPinned.TOP, ['Ornn'], 'Customized role must respect user pinned pool');
+
+  const analysis = analyzeChampionPool({ TOP: ['Darius', 'Garen'] }, patchService);
+  assert.equal(analysis.TOP.hasAp, false);
+  assert.ok(analysis.TOP.suggestedAdditions.length >= 1, 'Pool analyzer must suggest OP meta additions filling gaps');
+});
+
+test('buildHomeDashboard demotes low-pick off-role outliers even with stale cached S+ tier', () => {
+  const fakeOpgg = new OpggMetaService();
+  fakeOpgg.isLiveMetaLoaded = () => true;
+  fakeOpgg.getLaneMeta = (role) => {
+    if (role === 'BOTTOM') {
+      return [
+        { championName: "Vel'Koz", role: 'BOTTOM', play: 900, winRatePct: 54.0, pickRatePct: 1.0, banRatePct: 3.0, opggTier: 4, tier: 'S+', rank: 1 },
+        { championName: 'Karthus', role: 'BOTTOM', play: 800, winRatePct: 53.0, pickRatePct: 1.0, banRatePct: 1.0, opggTier: 4, tier: 'S+', rank: 2 },
+        { championName: 'Jinx', role: 'BOTTOM', play: 18000, winRatePct: 51.0, pickRatePct: 10.0, banRatePct: 3.0, opggTier: 1, tier: 'S', rank: 3 },
+      ];
+    }
+    if (role === 'TOP') {
+      return [
+        { championName: 'Malphite', role: 'TOP', play: 15000, winRatePct: 51.0, pickRatePct: 7.0, banRatePct: 18.0, opggTier: 1, tier: 'S', rank: 1 },
+      ];
+    }
+    if (role === 'MIDDLE') {
+      return [
+        { championName: 'Ahri', role: 'MIDDLE', play: 22000, winRatePct: 51.0, pickRatePct: 11.0, banRatePct: 4.0, opggTier: 0, tier: 'S+', rank: 1 },
+      ];
+    }
+    if (role === 'UTILITY') {
+      return [
+        { championName: 'Thresh', role: 'UTILITY', play: 24000, winRatePct: 51.0, pickRatePct: 13.0, banRatePct: 11.0, opggTier: 1, tier: 'S', rank: 1 },
+      ];
+    }
+    return [];
+  };
+
+  const home = buildHomeDashboard(patchService, undefined, fakeOpgg);
+  const botList = home.metaTierList.BOTTOM;
+  const velkoz = botList.find((c) => c.name === "Vel'Koz");
+  const karthus = botList.find((c) => c.name === 'Karthus');
+  const jinx = botList.find((c) => c.name === 'Jinx');
+  const malphite = home.metaTierList.TOP.find((c) => c.name === 'Malphite');
+  const ahri = home.metaTierList.MIDDLE.find((c) => c.name === 'Ahri');
+  const thresh = home.metaTierList.UTILITY.find((c) => c.name === 'Thresh');
+
+  assert.ok(velkoz && karthus && jinx && malphite && ahri && thresh);
+  assert.notEqual(velkoz.tier, 'S+', "Low-pick Vel'Koz BOT must not keep stale S+ tier");
+  assert.notEqual(karthus.tier, 'S+', 'Low-pick Karthus BOT must not keep stale S+ tier');
+  assert.equal(botList[0].name, 'Jinx', 'Jinx must lead BOTTOM metaTierList by OP score ahead of 1% pick outliers');
+  assert.ok((jinx.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
+  assert.ok((jinx.metaOpScore ?? 0) > (karthus.metaOpScore ?? 0));
+  assert.ok((ahri.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
+  assert.ok((malphite.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
+  assert.ok((thresh.metaOpScore ?? 0) > (velkoz.metaOpScore ?? 0));
+});
+
+test('analyzeDraftComposition returns expanded 10-12 grid options with clean non-repetitive shortWhy and accurate CC tags', () => {
+  const cs = getDemoScenario('champ_select_demo').champSelect!;
+  const rec = analyzeDraftComposition(cs, patchService);
+  assert.ok(
+    rec.suggestedChampions.length >= 10 && rec.suggestedChampions.length <= 12,
+    `Expected 10-12 grid options in Champ Select, got ${rec.suggestedChampions.length}`,
+  );
+  for (const s of rec.suggestedChampions) {
+    assert.equal(
+      /OP \d+ · \d+% WR/.test(s.shortWhy),
+      false,
+      `shortWhy for ${s.name} must not repeat raw OP/WR stat block: "${s.shortWhy}"`,
+    );
+    assert.ok(s.tags.length >= 1 && s.tags.length <= 3);
+  }
 });
 
 

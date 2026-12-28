@@ -5,7 +5,14 @@ import path from 'node:path';
 import QRCode from 'qrcode';
 import { WebSocket, WebSocketServer } from 'ws';
 import { config } from './config.js';
-import { analyzeChampionPool, analyzeDraftComposition, buildGameMathSnapshot, buildHomeDashboard } from './engine/mathEngine.js';
+import {
+  analyzeChampionPool,
+  analyzeDraftComposition,
+  buildEffectiveChampionPool,
+  buildGameMathSnapshot,
+  buildHomeDashboard,
+} from './engine/mathEngine.js';
+import { buildChampionRuneAndItemSetup } from './engine/runeAndBuildBuilder.js';
 import { AiOrchestratorService } from './services/aiOrchestrator.js';
 import { LcuConnectorService } from './services/lcuConnector.js';
 import { LiveClientMonitorService } from './services/liveClientMonitor.js';
@@ -56,6 +63,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   let lastAdvice: CopilotAdviceResponse | null = null;
   let autoApplySetup = true;
   let autoApplySpells = true;
+  let allowManualLcuHover = false;
   let autoSetupStatus: AutoSetupStatus | null = null;
   let autopilotEnabled = false;
   let manualRoleOverride: RoleOverride = 'AUTO';
@@ -151,9 +159,35 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       void patchService.ensureChampionSpellsLoaded(champSelect.localChampionName);
       scheduleOpggBuildRefresh(champSelect.localChampionName, champSelect.localAssignedPosition);
     }
+    const currentProfile = profileStore.getProfile();
     const draftRecommendation = champSelect?.active
-      ? analyzeDraftComposition(champSelect, patchService, playerStats, opggService)
+      ? analyzeDraftComposition(champSelect, patchService, playerStats, opggService, currentProfile)
       : null;
+
+    if (champSelect?.active) {
+      const targetRole: Role =
+        champSelect.localAssignedPosition === 'UNKNOWN' ? 'JUNGLE' : champSelect.localAssignedPosition;
+      // Preload OP.GG counters for likely direct lane rival
+      if (draftRecommendation?.likelyLaneEnemy?.championName) {
+        scheduleOpggBuildRefresh(draftRecommendation.likelyLaneEnemy.championName, targetRole);
+      }
+      // Preload up to 2 other visible enemies for defensive counter checks
+      let enemyPrefetched = 0;
+      for (const slot of champSelect.theirTeam) {
+        if (enemyPrefetched >= 2) break;
+        if (slot.championId <= 0 || !slot.championName || slot.championName === 'Sin elegir') continue;
+        if (slot.championName === draftRecommendation?.likelyLaneEnemy?.championName) continue;
+        const guessRole =
+          patchService.getChampionTags(slot.championName).roles[0] ?? targetRole;
+        scheduleOpggBuildRefresh(slot.championName, guessRole);
+        enemyPrefetched++;
+      }
+      // Preload up to 3 top comfort/pinned picks of user's role
+      const effPool = buildEffectiveChampionPool(currentProfile, playerStats, patchService, opggService);
+      for (const champName of (effPool[targetRole] ?? []).slice(0, 3)) {
+        scheduleOpggBuildRefresh(champName, targetRole);
+      }
+    }
 
     return {
       mode,
@@ -165,6 +199,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       demoScenario,
       autoApplySetup,
       autoApplySpells,
+      allowManualLcuHover,
       manualRoleOverride,
       autoSetupStatus,
       champSelect,
@@ -402,7 +437,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   });
 
   app.get('/api/home', (_req, res) => {
-    res.json(buildHomeDashboard(patchService, playerStats, opggService));
+    res.json(buildHomeDashboard(patchService, playerStats, opggService, profileStore.getProfile()));
   });
 
   app.get('/api/macro-coach', (_req, res) => {
@@ -414,7 +449,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       playerStats.syncFromLcu(lcuConnector, true),
       opggService.syncLaneMeta(true),
     ]);
-    const home = buildHomeDashboard(patchService, playerStats, opggService);
+    const home = buildHomeDashboard(patchService, playerStats, opggService, profileStore.getProfile());
     broadcast('state', computeState());
     res.json({ ok: true, home });
   });
@@ -436,14 +471,17 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     if (typeof req.body?.autoApplySpells === 'boolean') {
       autoApplySpells = req.body.autoApplySpells;
     }
-    await profileStore.save({ autoApplySetup, autoApplySpells });
+    if (typeof req.body?.allowManualLcuHover === 'boolean') {
+      allowManualLcuHover = req.body.allowManualLcuHover;
+    }
+    await profileStore.save({ autoApplySetup, autoApplySpells, allowManualLcuHover });
     if (autoApplySetup) {
       lastAutoAppliedSig = '';
       handleChampSelectAutopilot();
     }
     const state = computeState();
     broadcast('state', state);
-    res.json({ ok: true, autoApplySetup, autoApplySpells, state });
+    res.json({ ok: true, autoApplySetup, autoApplySpells, allowManualLcuHover, state });
   });
 
   app.post('/api/advice/:type', async (req, res) => {
@@ -488,6 +526,104 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
     try {
       const result = await executeSetupApply();
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  // 100% Riot-safe: pre-loads runes, shop item set, and spells for a clicked suggested champion
+  // WITHOUT touching /lol-champ-select/v1/session/actions!
+  app.post('/api/lcu/preselect-setup', async (req, res) => {
+    const championName = typeof req.body?.championName === 'string' ? req.body.championName.trim() : '';
+    if (!championName) {
+      res.status(400).json({ ok: false, error: 'Falta championName.' });
+      return;
+    }
+    const cs = getEffectiveChampSelect();
+    const rawRole = typeof req.body?.role === 'string' ? req.body.role.toUpperCase().trim() : '';
+    const role: Role = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'].includes(rawRole)
+      ? (rawRole as Role)
+      : cs?.localAssignedPosition && cs.localAssignedPosition !== 'UNKNOWN'
+        ? cs.localAssignedPosition
+        : 'JUNGLE';
+
+    const champMeta = patchService.getChampionByName(championName);
+    const champId = champMeta?.key ? Number.parseInt(champMeta.key, 10) : 0;
+    const enemyTags = (cs?.theirTeam ?? [])
+      .filter((s) => s.championId > 0)
+      .map((s) => patchService.getChampionTags(s.championName));
+    const enemyHasHighHeal = enemyTags.some((t) => t.highHealing);
+    const enemyHeavyCc = enemyTags.filter((t) => t.hasHardCC).length >= 2;
+    const enemyHeavyAp = enemyTags.filter((t) => t.damageProfile === 'AP' || t.damageProfile === 'HYBRID').length >= 3;
+    const enemyHeavyAd = enemyTags.filter((t) => t.damageProfile === 'AD' || t.damageProfile === 'HYBRID').length >= 3;
+    const enemyTankCount = enemyTags.filter((t) => t.isTank).length;
+    const opggBuild = opggService.getChampionBuild(championName, role);
+
+    const setup = buildChampionRuneAndItemSetup(
+      {
+        championName,
+        role,
+        enemyHasHighHeal,
+        enemyHeavyCc,
+        enemyHeavyAp,
+        enemyHeavyAd,
+        enemyTankCount,
+        opggBuild,
+      },
+      patchService,
+    );
+
+    try {
+      const runeResult = await lcuConnector.applyRunePage(setup.runePage);
+      const itemResult = await lcuConnector.applyItemSet(champId, setup.itemSet.title, setup.itemSet.blocks);
+      let spellMsg = '';
+      if (autoApplySpells && cs?.active && role !== 'UNKNOWN' && setup.recommendedSpells) {
+        const spellRes = await lcuConnector
+          .applySummonerSpells(setup.recommendedSpells.spell1Id, setup.recommendedSpells.spell2Id)
+          .catch(() => ({ ok: false, message: '' }));
+        if (spellRes.ok) spellMsg = ` Hechizos: ${setup.recommendedSpells.label}.`;
+      }
+      const ok = runeResult.ok && itemResult.ok;
+      const msg = ok
+        ? `Runas, tienda y hechizos listos para ${championName}.${spellMsg}`
+        : `${runeResult.message} ${itemResult.message}`.trim();
+      autoSetupStatus = {
+        ok,
+        championId: champId,
+        championName,
+        archetypeLabel: setup.archetypeLabel,
+        message: msg,
+        updatedAt: new Date().toISOString(),
+      };
+      broadcast('state', computeState());
+      res.json({ ok, message: msg, championName, setup });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  // Optional opt-in manual Hover ONLY (disabled by default; NEVER auto-locks!)
+  app.post('/api/lcu/hover', async (req, res) => {
+    const profile = profileStore.getProfile();
+    if (!allowManualLcuHover && !profile.allowManualLcuHover) {
+      res.status(403).json({
+        ok: false,
+        error:
+          'Hover manual en LoL desactivado (modo 100% seguro). Actívalo en "Runas, hechizos y bans" si deseas pre-seleccionar con clic manual.',
+      });
+      return;
+    }
+    const championName = typeof req.body?.championName === 'string' ? req.body.championName.trim() : '';
+    const champMeta = patchService.getChampionByName(championName);
+    const champId = champMeta?.key ? Number.parseInt(champMeta.key, 10) : 0;
+    if (!Number.isFinite(champId) || champId <= 0) {
+      res.status(400).json({ ok: false, error: `No se encontró ID numérico para "${championName}".` });
+      return;
+    }
+    try {
+      const result = await lcuConnector.hoverChampionInChampSelect(champId);
+      broadcast('state', computeState());
       res.json(result);
     } catch (err) {
       res.status(500).json({ ok: false, error: (err as Error).message });
@@ -570,9 +706,57 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
   app.get('/api/pool-analysis', (_req, res) => {
     const profile = profileStore.getProfile();
+    const effectivePool = buildEffectiveChampionPool(profile, playerStats, patchService, opggService);
     res.json({
-      championPool: profile.championPool,
-      analysis: analyzeChampionPool(profile.championPool, patchService),
+      championPool: effectivePool,
+      customRoles: profile.poolCustomizedRoles ?? [],
+      analysis: analyzeChampionPool(effectivePool, patchService, opggService),
+    });
+  });
+
+  app.post('/api/profile/pool/toggle', async (req, res) => {
+    const body = (req.body ?? {}) as { role?: string; championName?: string };
+    const role = String(body.role ?? '').toUpperCase().trim();
+    const championName = String(body.championName ?? '').trim();
+    if (!['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'].includes(role) || !championName) {
+      res.status(400).json({ ok: false, error: 'Rol o campeón inválido.' });
+      return;
+    }
+    const profile = profileStore.getProfile();
+    const effectivePool = buildEffectiveChampionPool(profile, playerStats, patchService, opggService);
+    const typedRole = role as 'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY';
+    const currentList = [...(effectivePool[typedRole] ?? [])];
+    const targetNorm = championName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const existingIdx = currentList.findIndex(
+      (c) => c.toLowerCase().replace(/[^a-z0-9]/g, '') === targetNorm,
+    );
+    let pinned = false;
+    if (existingIdx >= 0) {
+      currentList.splice(existingIdx, 1);
+    } else {
+      currentList.push(championName);
+      pinned = true;
+    }
+    const nextCustomRoles = Array.from(new Set([...(profile.poolCustomizedRoles ?? []), typedRole]));
+    const updated = await profileStore.save({
+      championPool: {
+        ...profile.championPool,
+        [typedRole]: currentList.slice(0, 10),
+      },
+      poolCustomizedRoles: nextCustomRoles,
+    });
+    const nextEffective = buildEffectiveChampionPool(updated, playerStats, patchService, opggService);
+    const home = buildHomeDashboard(patchService, playerStats, opggService, updated);
+    broadcast('state', computeState());
+    res.json({
+      ok: true,
+      pinned,
+      role: typedRole,
+      championName,
+      championPool: nextEffective,
+      customRoles: updated.poolCustomizedRoles ?? [],
+      analysis: analyzeChampionPool(nextEffective, patchService, opggService),
+      home,
     });
   });
 
@@ -583,16 +767,20 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       res.status(400).json({ error: 'Rol o lista de campeones inválida.' });
       return;
     }
-    const clean = body.champions.map((c) => String(c).trim()).filter(Boolean).slice(0, 8);
+    const clean = body.champions.map((c) => String(c).trim()).filter(Boolean).slice(0, 10);
+    const profile = profileStore.getProfile();
     const updated = await profileStore.save({
       championPool: {
-        ...profileStore.getProfile().championPool,
+        ...profile.championPool,
         [role]: clean,
       },
+      poolCustomizedRoles: Array.from(new Set([...(profile.poolCustomizedRoles ?? []), role])),
     });
+    const nextEffective = buildEffectiveChampionPool(updated, playerStats, patchService, opggService);
     res.json({
-      championPool: updated.championPool,
-      analysis: analyzeChampionPool(updated.championPool, patchService),
+      championPool: nextEffective,
+      customRoles: updated.poolCustomizedRoles ?? [],
+      analysis: analyzeChampionPool(nextEffective, patchService, opggService),
     });
   });
 
@@ -600,6 +788,9 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     const saved = await profileStore.save(req.body ?? {});
     if (typeof saved.autoApplySetup === 'boolean') {
       autoApplySetup = saved.autoApplySetup;
+    }
+    if (typeof saved.allowManualLcuHover === 'boolean') {
+      allowManualLcuHover = saved.allowManualLcuHover;
     }
     res.json(saved);
   });
@@ -643,6 +834,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     const loadedProfile = await profileStore.load();
     autoApplySetup = loadedProfile.autoApplySetup !== false;
     autoApplySpells = loadedProfile.autoApplySpells !== false;
+    allowManualLcuHover = loadedProfile.allowManualLcuHover === true;
     autopilotEnabled = startPollers;
 
     await patchService.syncPatch();

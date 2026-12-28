@@ -8,6 +8,8 @@ let wakeLock = null;
 let currentState = null;
 let homeData = null;
 let selectedHomeRole = localStorage.getItem('lol_copiloto_home_role') || 'ALL';
+let selectedCsFilter = 'ALL';
+let lastSelectedCsChamp = '';
 let lastHomeSummoner = null;
 
 // --- Strict Single-Channel Sequential Audio Queue (NEVER overlaps) ---
@@ -1445,6 +1447,7 @@ function renderHomeDashboard() {
                 : ''
             : '';
         const roleBadges = (c.roles || []).slice(0, 2).map((r) => SHORT_ROLE[r] || r).join(' · ');
+        const pinRole = selectedHomeRole !== 'ALL' ? selectedHomeRole : (c.roles?.[0] || 'JUNGLE');
         const tagsTxt = [...(roleBadges ? [roleBadges] : []), ...(c.tags || [])].join(' · ');
         return `
           <div class="home-champ-card ${c.verdictTone}">
@@ -1455,7 +1458,10 @@ function renderHomeDashboard() {
             <div class="home-champ-body">
               <div class="home-champ-top">
                 <span class="home-champ-name">${c.name}</span>
-                <span class="verdict-pill ${c.verdictTone}">${c.verdictBadge}</span>
+                <div class="flex items-center gap-1">
+                  <button type="button" data-pin-champ="${c.name}" data-pin-role="${pinRole}" title="${c.isPinned ? 'Quitar de tu Pool' : 'Fijar en tu Pool'}" class="rounded px-1.5 py-0.5 text-xs ${c.isPinned ? 'text-oro' : 'text-suave hover:text-texto'}">${c.isPinned ? '★' : '☆'}</button>
+                  <span class="verdict-pill ${c.verdictTone}">${c.verdictBadge}</span>
+                </div>
               </div>
               <div class="home-mini-stats">
                 <div class="home-mini-box">M${c.masteryLevel} · ${formatPtsShort(c.masteryPoints)}</div>
@@ -1477,13 +1483,27 @@ function renderHomeDashboard() {
     for (const roleKey of ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY']) {
       for (const entry of homeData.metaTierList?.[roleKey] || []) {
         const prev = byName.get(entry.name);
-        if (!prev || entry.metaWinratePct > prev.metaWinratePct) {
+        const entryScore = entry.metaOpScore ?? 0;
+        const prevScore = prev?.metaOpScore ?? 0;
+        const entryPick = entry.pickRatePct ?? 0;
+        const prevPick = prev?.pickRatePct ?? 0;
+        if (
+          !prev ||
+          entryScore > prevScore ||
+          (entryScore === prevScore &&
+            (entryPick > prevPick || (entryPick === prevPick && entry.metaWinratePct > prev.metaWinratePct)))
+        ) {
           byName.set(entry.name, { ...entry, primaryRoleBadge: SHORT_ROLE[roleKey] });
         }
       }
     }
     metaRows = Array.from(byName.values())
-      .sort((a, b) => b.metaWinratePct - a.metaWinratePct)
+      .sort(
+        (a, b) =>
+          (b.metaOpScore ?? 0) - (a.metaOpScore ?? 0) ||
+          (b.pickRatePct ?? 0) - (a.pickRatePct ?? 0) ||
+          b.metaWinratePct - a.metaWinratePct,
+      )
       .slice(0, 20);
   } else {
     metaRows = (homeData.metaTierList?.[selectedHomeRole] || []).map((e) => ({
@@ -1496,7 +1516,13 @@ function renderHomeDashboard() {
     .map((m) => {
       const wrCls = m.metaWinratePct >= 51.5 ? '' : m.metaWinratePct >= 50.2 ? 'mid' : 'low';
       const youBadge = m.youPlay ? `<span class="you-play-pill">⭐ M${m.masteryLevel}</span>` : '';
-      const infoLine = [m.primaryRoleBadge, ...(m.tags || [])].filter(Boolean).join(' · ');
+      const pickBanTxt =
+        m.pickRatePct != null && m.banRatePct != null
+          ? `Pick ${m.pickRatePct}% · Ban ${m.banRatePct}%`
+          : '';
+      const opTxt = m.metaOpScore != null ? `OP ${m.metaOpScore}` : '';
+      const infoLine = [m.primaryRoleBadge, opTxt, pickBanTxt, ...(m.tags || [])].filter(Boolean).join(' · ');
+      const pinRole = selectedHomeRole !== 'ALL' ? selectedHomeRole : (m.roles?.[0] || 'JUNGLE');
       return `
         <div class="tier-row ${m.youPlay ? 'you-play' : ''}">
           <div class="tier-badge ${tierCssClass(m.tier)}">${m.tier}</div>
@@ -1505,6 +1531,7 @@ function renderHomeDashboard() {
             <div class="tier-name-line">
               <span class="tier-champ-name">${m.name}</span>
               ${youBadge}
+              <button type="button" data-pin-champ="${m.name}" data-pin-role="${pinRole}" title="${m.isPinned ? 'Quitar de tu Pool' : 'Fijar en tu Pool'}" class="ml-auto rounded px-1.5 text-sm ${m.isPinned ? 'text-oro' : 'text-suave hover:text-texto'}">${m.isPinned ? '★' : '☆'}</button>
             </div>
             <div class="tier-tags-line">${infoLine}</div>
           </div>
@@ -1516,6 +1543,38 @@ function renderHomeDashboard() {
       `;
     })
     .join('');
+
+  poolEl.querySelectorAll('[data-pin-champ]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void togglePoolChampion(btn.dataset.pinRole, btn.dataset.pinChamp);
+    });
+  });
+  metaEl.querySelectorAll('[data-pin-champ]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void togglePoolChampion(btn.dataset.pinRole, btn.dataset.pinChamp);
+    });
+  });
+}
+
+async function togglePoolChampion(role, championName) {
+  if (!role || !championName) return;
+  try {
+    const res = await fetch('/api/profile/pool/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role, championName }),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.home) homeData = data.home;
+    poolAnalysisData = { championPool: data.championPool, customRoles: data.customRoles, analysis: data.analysis };
+    renderHomeDashboard();
+    renderPoolGapCard(poolAnalysisData);
+  } catch {
+    // ignore network error
+  }
 }
 
 let macroCoachData = null;
@@ -1640,6 +1699,7 @@ function renderPoolGapCard(data) {
     return;
   }
   card.classList.remove('hidden');
+  const addSuggestions = rep.suggestedAdditions || [];
   card.innerHTML = `
     <div class="section-header" style="margin-bottom: 6px;">
       <span class="section-title">🧩 ANALIZADOR DE CHAMPION POOL (${rep.role})</span>
@@ -1653,7 +1713,22 @@ function renderPoolGapCard(data) {
           : '<div class="pool-gap-item ok">✅ Tu pool cubre AD, AP, Frontline, CC y escalado.</div>'
       }
     </div>
+    ${
+      addSuggestions.length > 0
+        ? `<div class="mt-2 flex flex-wrap gap-1.5">${addSuggestions
+            .map(
+              (s) =>
+                `<button type="button" data-add-pool-champ="${s.name}" data-add-pool-role="${rep.role}" class="inline-flex items-center gap-1 rounded-md border border-acento/40 bg-fondo px-2 py-1 text-[11px] font-semibold text-acento hover:bg-acento/10">+ Añadir ${s.name} <span class="text-suave">(${s.reason} · OP ${s.metaOpScore})</span></button>`,
+            )
+            .join('')}</div>`
+        : ''
+    }
   `;
+  card.querySelectorAll('[data-add-pool-champ]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      void togglePoolChampion(btn.dataset.addPoolRole, btn.dataset.addPoolChamp);
+    });
+  });
 }
 
 async function loadMacroCoachAndPool() {
@@ -1672,14 +1747,16 @@ async function loadMacroCoachAndPool() {
   }
 }
 
-async function loadHomeDashboard() {
+async function loadHomeDashboard(refreshMacro = true) {
   try {
     const res = await fetch('/api/home');
     if (!res.ok) return;
     homeData = await res.json();
     lastHomeSummoner = homeData?.summonerName || null;
     renderHomeDashboard();
-    void loadMacroCoachAndPool();
+    if (refreshMacro) {
+      void loadMacroCoachAndPool();
+    }
   } catch {
     // Safe no-op offline
   }
@@ -2075,8 +2152,26 @@ function renderState(state) {
 
     const autoOn = state.autoApplySetup !== false;
     const spellsOn = state.autoApplySpells !== false;
+    const hoverOn = state.allowManualLcuHover === true;
     el('toggleAutoSetupBtn').textContent = autoOn ? 'Runas: ON' : 'Runas: OFF';
     el('toggleAutoSpellsBtn').textContent = spellsOn ? 'Hechizos: ON' : 'Hechizos: OFF';
+    const hoverBtn = el('toggleManualHoverBtn');
+    if (hoverBtn) {
+      hoverBtn.textContent = hoverOn ? 'Hover manual: ON' : 'Hover manual: OFF';
+    }
+    const quickHoverBtn = el('csQuickHoverToggleBtn');
+    if (quickHoverBtn) {
+      quickHoverBtn.textContent = hoverOn ? '🎯 Auto-Hover LoL: ON' : '🎯 Auto-Hover LoL: OFF';
+      quickHoverBtn.className = hoverOn
+        ? 'rounded-md border border-oro bg-oro/15 px-2.5 py-1 text-xs font-bold text-oro transition-colors'
+        : 'rounded-md border border-linea bg-panel px-2.5 py-1 text-xs font-bold text-suave transition-colors hover:border-oro/60 hover:text-texto';
+    }
+    const gridHint = el('csGridHint');
+    if (gridHint) {
+      gridHint.textContent = hoverOn
+        ? '⚡ Auto-Hover ACTIVO: 1 clic en cualquier tarjeta lo pre-selecciona en LoL y carga runas, hechizos y tienda (nunca fija solo).'
+        : 'Un clic = pre-carga runas, hechizos y tienda + copia nombre (activa Auto-Hover arriba para marcarlo directo en LoL).';
+    }
 
     const banner = el('autoSetupBanner');
     const bannerTxt = el('autoSetupText');
@@ -2130,23 +2225,162 @@ function renderState(state) {
     el('csAllyList').innerHTML = teamList(cs.myTeam, false);
     el('csEnemyList').innerHTML = teamList(cs.theirTeam, true);
 
-    // Opciones (la primera es la recomendada)
-    el('csSuggestions').innerHTML = (rec?.suggestedChampions || [])
+    // Rival probable de línea para counters en vivo
+    const enemyBanner = el('csLikelyEnemyBanner');
+    if (enemyBanner) {
+      const rival = rec?.likelyLaneEnemy;
+      if (rival?.championName) {
+        enemyBanner.classList.remove('hidden');
+        enemyBanner.innerHTML = `<img src="${rival.iconUrl || champIconUrl(rival.championName)}" alt="" class="size-5 rounded" /><span>Rival probable en tu línea: <b class="text-texto">${rival.championName}</b>${rival.isFlex ? ' <span class="text-oro">(flex)</span>' : ''}</span>`;
+      } else {
+        enemyBanner.classList.add('hidden');
+        enemyBanner.innerHTML = '';
+      }
+    }
+
+    // Cuadrícula visual de opciones interactivas (1 clic = Hover opcional + pre-carga de runas, hechizos y tienda)
+    const hoverEnabled = state.allowManualLcuHover === true;
+    const allSuggestions = rec?.suggestedChampions || [];
+    const filteredSuggestions = allSuggestions.filter((pick) => {
+      if (selectedCsFilter === 'POOL') {
+        return pick.category === 'PERSONAL_BEST' || pick.category === 'POOL_ALT' || pick.category === 'POOL_WARNING' || pick.isPinnedComfort;
+      }
+      if (selectedCsFilter === 'META') {
+        return pick.category === 'COUNTER_PICK' || pick.category === 'META_BEST';
+      }
+      return true;
+    });
+    const visibleSuggestions = filteredSuggestions.length > 0 ? filteredSuggestions : allSuggestions;
+
+    const csTitle = el('csSuggestionsTitle');
+    if (csTitle) {
+      csTitle.textContent = `Tus mejores opciones (${visibleSuggestions.length})`;
+    }
+    el('csFilterBar')?.querySelectorAll('[data-cs-filter]').forEach((b) => {
+      const active = b.getAttribute('data-cs-filter') === selectedCsFilter;
+      b.className = active
+        ? 'rounded px-2 py-1 bg-acento text-fondo'
+        : 'rounded px-2 py-1 text-suave hover:text-texto';
+    });
+
+    const activeHoverName = (cs.localChampionName && cs.localChampionName !== 'Sin elegir' ? cs.localChampionName : '') || lastSelectedCsChamp;
+
+    el('csSuggestions').innerHTML = visibleSuggestions
       .map((pick, idx) => {
-        const on = idx === 0;
+        const isWarn = pick.category === 'POOL_WARNING';
+        const isCurrentHover = activeHoverName && activeHoverName.toLowerCase() === pick.name.toLowerCase();
+        const isTopPick = idx === 0 && !isWarn;
+
+        const borderCls = isCurrentHover
+          ? 'border-acento bg-panel ring-1 ring-acento/50'
+          : isWarn
+            ? 'border-peligro/50 bg-panel/30 hover:border-peligro'
+            : pick.category === 'COUNTER_PICK'
+              ? 'border-oro/60 bg-panel/80 hover:border-oro'
+              : isTopPick
+                ? 'border-acento/70 bg-panel/80 hover:border-acento'
+                : 'border-linea bg-panel/50 hover:border-acento/60 hover:bg-panel';
+
+        const catCls = isWarn
+          ? 'text-peligro'
+          : pick.category === 'COUNTER_PICK'
+            ? 'text-oro'
+            : pick.category === 'PERSONAL_BEST'
+              ? 'text-acento'
+              : pick.category === 'META_BEST'
+                ? 'text-amber-300'
+                : 'text-sky-300';
+
+        const tierBg =
+          pick.tier === 'S+'
+            ? 'bg-oro text-fondo'
+            : pick.tier === 'S'
+              ? 'bg-acento text-fondo'
+              : 'bg-fondo/90 text-suave border border-linea';
+
+        const wrColor =
+          pick.metaWinratePct >= 51.5
+            ? 'text-acento border-acento/30 bg-acento/10'
+            : pick.metaWinratePct < 49.8
+              ? 'text-peligro border-peligro/30 bg-peligro/10'
+              : 'text-texto border-linea bg-fondo/70';
+
+        const opVal = pick.metaOpScore != null ? pick.metaOpScore : null;
+        const opColor =
+          opVal != null && opVal >= 74
+            ? 'text-oro border-oro/30 bg-oro/10'
+            : 'text-suave border-linea bg-fondo/70';
+
+        const reasonChips = (pick.tags || [])
+          .slice(0, 3)
+          .map((t) => {
+            const chipTone = t.includes('⚠️')
+              ? 'border-peligro/40 bg-peligro/10 text-peligro'
+              : t.includes('🎯')
+                ? 'border-oro/40 bg-oro/10 text-oro'
+                : t.includes('Cubre') || t.includes('Falta') || t.includes('Suma') || t.includes('Anti-')
+                  ? 'border-acento/35 bg-acento/10 text-acento'
+                  : 'border-linea bg-fondo/70 text-texto/90';
+            return `<span class="rounded border px-1.5 py-0.5 text-[10.5px] font-semibold leading-none ${chipTone}">${t}</span>`;
+          })
+          .join('');
+
+        const stateBadge =
+          cs.localChampionName && cs.localChampionName.toLowerCase() === pick.name.toLowerCase()
+            ? '<span class="shrink-0 rounded bg-acento/20 px-1.5 py-0.5 text-[10px] font-bold text-acento">✓ En LoL</span>'
+            : hoverEnabled && !isWarn
+              ? '<span class="shrink-0 rounded border border-oro/30 px-1.5 py-0.5 text-[10px] font-semibold text-oro/90">Hover</span>'
+              : '';
+
         return `
-          <div role="radio" aria-checked="${on}" class="flex w-full items-start gap-3 rounded-lg border-2 p-2.5 text-left ${on ? 'border-acento bg-panel' : 'border-linea'}">
-            <img src="${pick.iconUrl || champIconUrl(pick.name)}" alt="" class="size-12 rounded-md" />
-            <span class="min-w-0 flex-1">
-              <span class="flex flex-wrap items-baseline justify-between gap-x-2">
-                <b class="text-[17px] leading-tight">${pick.name}</b>
-                <span class="text-[13px] font-semibold ${on ? 'text-acento' : 'text-suave'}">${pick.categoryLabel || ''}</span>
-              </span>
-              <span class="mt-0.5 block text-sm leading-snug text-suave">${pick.shortWhy || pick.reason || ''}</span>
-            </span>
+          <div
+            role="button"
+            tabindex="0"
+            data-preselect-champ="${pick.name}"
+            data-preselect-warn="${isWarn ? '1' : '0'}"
+            class="group flex cursor-pointer flex-col justify-between gap-2 rounded-lg border p-2.5 text-left transition-all active:scale-[0.99] ${borderCls}"
+          >
+            <div class="flex items-center gap-2.5">
+              <div class="relative shrink-0">
+                <img src="${pick.iconUrl || champIconUrl(pick.name)}" alt="" class="size-11 rounded-md object-cover" />
+                <span class="absolute -bottom-1 -right-1 rounded px-1 py-0.2 text-[10px] font-extrabold leading-tight ${tierBg}">${pick.tier}</span>
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1.5">
+                  <b class="truncate text-[15px] leading-tight text-texto">${pick.name}</b>
+                  ${stateBadge}
+                </div>
+                <span class="mt-0.5 block truncate text-[11px] font-bold ${catCls}">${pick.categoryLabel || ''}</span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-1 text-center font-num text-[11px] font-bold">
+              <span class="rounded border px-1 py-0.5 ${wrColor}">${pick.metaWinratePct}% WR</span>
+              <span class="rounded border px-1 py-0.5 ${opColor}">${opVal != null ? `OP ${opVal}` : `${pick.pickRatePct ?? '—'}% Pick`}</span>
+              <span class="rounded border border-linea bg-fondo/70 px-1 py-0.5 text-texto">${pick.estimatedWinProbPct != null ? `Prob ${pick.estimatedWinProbPct}%` : `Fit ${pick.fitScorePct}%`}</span>
+            </div>
+
+            <div class="space-y-1">
+              <div class="flex flex-wrap gap-1">${reasonChips}</div>
+              <p class="line-clamp-2 text-[11.5px] leading-snug text-suave">${pick.shortWhy || ''}</p>
+            </div>
           </div>`;
       })
       .join('');
+
+    el('csSuggestions').querySelectorAll('[data-preselect-champ]').forEach((card) => {
+      const activate = () => {
+        const isWarn = card.dataset.preselectWarn === '1';
+        void handleChampCardSelect(card.dataset.preselectChamp, cs.localAssignedPosition, isWarn);
+      };
+      card.addEventListener('click', activate);
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          activate();
+        }
+      });
+    });
 
     // Bans y runas quedan en el desplegable de la parte inferior
     const bansCard = el('csBansCard');
@@ -2364,6 +2598,98 @@ el('toggleAutoSpellsBtn').addEventListener('click', async () => {
   if (data.state) renderState(data.state);
 });
 
+async function toggleManualHoverSetting() {
+  const nextVal = !(currentState?.allowManualLcuHover === true);
+  const res = await fetch('/api/settings/autopilot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ allowManualLcuHover: nextVal }),
+  });
+  const data = await res.json();
+  if (data.state) renderState(data.state);
+  showCsFeedback(
+    nextVal
+      ? '🎯 Auto-Hover activado: toca cualquier campeón para pre-seleccionarlo en LoL (sin fijar) y cargar sus runas/tienda.'
+      : '🔒 Auto-Hover desactivado: tocar una tarjeta solo pre-carga runas, hechizos y tienda.',
+  );
+}
+
+el('toggleManualHoverBtn')?.addEventListener('click', () => {
+  void toggleManualHoverSetting();
+});
+el('csQuickHoverToggleBtn')?.addEventListener('click', () => {
+  void toggleManualHoverSetting();
+});
+
+el('csFilterBar')?.querySelectorAll('[data-cs-filter]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    selectedCsFilter = btn.getAttribute('data-cs-filter') || 'ALL';
+    if (currentState) renderState(currentState);
+  });
+});
+
+function showCsFeedback(text, isError = false) {
+  const fb = el('csActionFeedback');
+  if (!fb) return;
+  fb.textContent = text;
+  fb.className = isError
+    ? 'mx-auto mb-2 max-w-xl rounded-md border border-peligro/50 bg-fondo px-3 py-1.5 text-center text-xs font-semibold text-peligro'
+    : 'mx-auto mb-2 max-w-xl rounded-md border border-acento/40 bg-fondo px-3 py-1.5 text-center text-xs font-semibold text-acento';
+  fb.classList.remove('hidden');
+}
+
+async function handleChampCardSelect(championName, role, isWarn = false) {
+  if (!championName) return;
+  lastSelectedCsChamp = championName;
+  if (currentState) renderState(currentState);
+
+  try {
+    await navigator.clipboard?.writeText(championName).catch(() => {});
+    const shouldHover = currentState?.allowManualLcuHover === true && !isWarn;
+    showCsFeedback(
+      shouldHover
+        ? `⏳ Marcando Hover de ${championName} en LoL y cargando runas, tienda y hechizos...`
+        : `⏳ Preparando runas, tienda y hechizos para ${championName}...`,
+    );
+
+    const setupPromise = fetch('/api/lcu/preselect-setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ championName, role }),
+    }).then((r) => r.json());
+
+    const hoverPromise = shouldHover
+      ? fetch('/api/lcu/hover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ championName }),
+        }).then((r) => r.json())
+      : Promise.resolve(null);
+
+    const [setupData, hoverData] = await Promise.all([setupPromise, hoverPromise]);
+
+    if (hoverData) {
+      if (hoverData.ok && setupData.ok) {
+        showCsFeedback(`🎯 ${hoverData.message} · ✅ Runas y tienda listas.`);
+      } else if (!hoverData.ok && setupData.ok) {
+        showCsFeedback(`⚠️ ${hoverData.message || hoverData.error} (Runas/tienda listas y nombre copiado)`, true);
+      } else {
+        showCsFeedback(`⚠️ ${hoverData.message || setupData.message || 'No se pudo completar en LoL.'}`, true);
+      }
+      return;
+    }
+
+    showCsFeedback(
+      setupData.ok
+        ? `✅ ${setupData.message} (Nombre copiado)`
+        : `⚠️ ${setupData.message || setupData.error || 'No se pudo pre-cargar.'}`,
+      !setupData.ok,
+    );
+  } catch {
+    showCsFeedback('⚠️ Error de red al sincronizar con LoL.', true);
+  }
+}
+
 el('manualSyncSetupBtn').addEventListener('click', async () => {
   el('autoSetupText').innerHTML = '⏳ Enviando Runas, Tienda y Hechizos a LoL...';
   const res = await fetch('/api/lcu/apply-setup', { method: 'POST' });
@@ -2403,6 +2729,7 @@ function connectWebSocket() {
       } else if (msg.event === 'macroCoach') {
         macroCoachData = msg.data;
         renderMacroCoachCard(macroCoachData);
+        void loadHomeDashboard(false);
       } else if (msg.event === 'advice') {
         renderAdvice(msg.data, false);
       } else if (msg.event === 'auto_base') {
