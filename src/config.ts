@@ -1,10 +1,30 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const ROOT_DIR = path.resolve(__dirname, '..');
+
+function resolveRootDir(): string {
+  const configured = (process.env.RIFT_SPOTTER_ROOT ?? '').trim();
+  if (configured) return path.resolve(configured);
+  return path.resolve(__dirname, '..');
+}
+
+function loadEnvFiles(rootDir: string): void {
+  const candidates = [
+    process.env.RIFT_SPOTTER_ENV,
+    path.join(process.cwd(), '.env'),
+    path.join(rootDir, '.env'),
+  ];
+
+  for (const candidate of candidates) {
+    const filePath = (candidate ?? '').trim();
+    if (!filePath || !fs.existsSync(filePath)) continue;
+    dotenv.config({ path: filePath });
+  }
+}
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
@@ -12,11 +32,18 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+const ROOT_DIR = resolveRootDir();
+loadEnvFiles(ROOT_DIR);
+
+const DATA_DIR = (process.env.RIFT_SPOTTER_DATA ?? '').trim()
+  ? path.resolve(process.env.RIFT_SPOTTER_DATA as string)
+  : path.join(ROOT_DIR, 'data');
+
 export const config = {
   rootDir: ROOT_DIR,
-  dataDir: path.join(ROOT_DIR, 'data'),
-  patchCacheDir: path.join(ROOT_DIR, 'data', 'patch-cache'),
-  profilePath: path.join(ROOT_DIR, 'data', 'profile.json'),
+  dataDir: DATA_DIR,
+  patchCacheDir: path.join(DATA_DIR, 'patch-cache'),
+  profilePath: path.join(DATA_DIR, 'profile.json'),
   publicDir: path.join(ROOT_DIR, 'public'),
 
   port: parsePositiveInt(process.env.PORT, 3000),

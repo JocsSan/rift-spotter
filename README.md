@@ -85,9 +85,36 @@ node docker/lol-host-bridge.mjs
 
 ---
 
+## 🖥️ Opción C: App de escritorio para Windows y macOS (Recomendado para jugar)
+
+La app nativa corre en el mismo sistema que League of Legends, así que lee el `lockfile` y consulta LCU / Live Client en `127.0.0.1` sin Docker ni puente TCP. Incluye bandeja del sistema, panel PC y el QR para el teléfono.
+
+Detecta automáticamente:
+- **Windows:** `C:\Riot Games\League of Legends\lockfile` y las rutas habituales en `D:\`, `E:\` y `Program Files`.
+- **macOS:** `/Applications/League of Legends.app/Contents/LoL/lockfile`.
+
+### Probarla en desarrollo
+```powershell
+npm install
+npm run desktop
+```
+
+### Generar instaladores
+```powershell
+# Windows (.exe NSIS) — se puede construir en esta PC
+npm run dist:win
+
+# macOS (.dmg) — hay que construirlo en una Mac
+npm run dist:mac
+```
+
+Los instaladores quedan en `release/`. En la app empaquetada, la configuración vive en la carpeta de datos del usuario. Abre **Configuración** para elegir **Gemini** (con tu propia API key), **Ollama local** o **Motor matemático**.
+
+---
+
 ## 💻 Opción B: Levantar directo en Windows (Sin Docker)
 
-Si ya tienes **Node.js 20+** en Windows, puedes correrlo directo sin Docker ni puente TCP (detecta tu IP Wi-Fi y las rutas comunes de LoL en `C:\`, `D:\`, `E:\` automáticamente):
+Si ya tienes **Node.js 20+** en Windows, puedes correrlo directo sin Docker ni puente TCP (detecta tu IP Wi-Fi y las rutas comunes de LoL en Windows y macOS automáticamente):
 
 ```powershell
 git clone https://github.com/JocsSan/rift-spotter.git

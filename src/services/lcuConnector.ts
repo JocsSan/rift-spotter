@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import { config } from '../config.js';
 import type { LcuChampSelectState, LcuItemSetBlock, LcuRunePagePayload, LcuTeamSlot, Role } from '../types/lol.js';
 import { localHttpsRequest } from '../utils/localHttps.js';
+import { getDefaultLockfilePaths } from '../utils/lolPaths.js';
 import type { PatchSyncService } from './patchSync.js';
 
 interface LockfileCredentials {
@@ -70,15 +71,6 @@ function mapLcuRole(raw?: string): Role {
   return 'UNKNOWN';
 }
 
-const DEFAULT_LOCKFILE_PATHS = [
-  '/lol/lockfile',
-  'C:\\Riot Games\\League of Legends\\lockfile',
-  'D:\\Riot Games\\League of Legends\\lockfile',
-  'E:\\Riot Games\\League of Legends\\lockfile',
-  'C:\\Program Files\\Riot Games\\League of Legends\\lockfile',
-  'C:\\Program Files (x86)\\Riot Games\\League of Legends\\lockfile',
-];
-
 export class LcuConnectorService extends EventEmitter {
   private timer: NodeJS.Timeout | null = null;
   private credentials: LockfileCredentials | null = null;
@@ -133,9 +125,10 @@ export class LcuConnectorService extends EventEmitter {
   }
 
   private async readLockfile(): Promise<LockfileCredentials | null> {
+    const defaultPaths = getDefaultLockfilePaths();
     const candidates = config.lolLockfilePath
-      ? [config.lolLockfilePath, ...DEFAULT_LOCKFILE_PATHS]
-      : DEFAULT_LOCKFILE_PATHS;
+      ? [config.lolLockfilePath, ...defaultPaths]
+      : defaultPaths;
 
     for (const candidate of candidates) {
       try {

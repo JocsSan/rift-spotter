@@ -5,12 +5,19 @@ const LIVE_LISTEN_PORT = 2999;
 const LIVE_TARGET_PORT = 2999;
 const LCU_PROXY_LISTEN_PORT = Number.parseInt(process.env.LOL_LCU_PROXY_PORT || '2998', 10);
 
+const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+const installDir = (process.env.LOL_INSTALL_DIR || '').trim();
+
 const LOCKFILE_CANDIDATES = [
   process.env.LOL_LOCKFILE_PATH,
+  installDir ? `${installDir.replace(/[\\/]+$/, '')}/lockfile` : '',
+  installDir ? `${installDir.replace(/[\\/]+$/, '')}/Contents/LoL/lockfile` : '',
   'D:\\Riot Games\\League of Legends\\lockfile',
   'C:\\Riot Games\\League of Legends\\lockfile',
   'E:\\Riot Games\\League of Legends\\lockfile',
   'C:\\Program Files\\Riot Games\\League of Legends\\lockfile',
+  '/Applications/League of Legends.app/Contents/LoL/lockfile',
+  homeDir ? `${homeDir}/Applications/League of Legends.app/Contents/LoL/lockfile` : '',
 ].filter(Boolean);
 
 function getActiveLcuPort() {

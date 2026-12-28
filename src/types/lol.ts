@@ -647,8 +647,10 @@ export interface AppStatePayload {
   mathSnapshot: GameMathSnapshot | null;
   lastAdvice: CopilotAdviceResponse | null;
   aiProviders: {
+    mode: 'gemini' | 'ollama' | 'math';
     geminiConfigured: boolean;
     ollamaUrl: string;
+    ollamaLiveModel: string;
     riotApiConfigured: boolean;
   };
 }

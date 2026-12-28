@@ -4,6 +4,7 @@ node_modules/
 !.env.example
 /data/
 dist/
+release/
 exports/
 *.zip
 *.tar

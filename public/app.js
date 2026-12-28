@@ -2790,10 +2790,95 @@ el('prepMatchBtn')?.addEventListener('click', () => goPhase('champ_select'));
 // Selección → botón inferior aplica runas y build (mismo flujo que el botón de forzar).
 el('selectApplyBtn')?.addEventListener('click', () => el('manualSyncSetupBtn')?.click());
 
+function selectedAiMode() {
+  return document.querySelector('input[name="aiMode"]:checked')?.value || 'ollama';
+}
+
+function syncAiSettingsFields() {
+  const mode = selectedAiMode();
+  el('aiGeminiFields')?.classList.toggle('hidden', mode !== 'gemini');
+  el('aiOllamaFields')?.classList.toggle('hidden', mode !== 'ollama');
+}
+
+function openSettingsMenu() {
+  const overlay = el('settingsOverlay');
+  if (!overlay) return;
+  overlay.hidden = false;
+  overlay.classList.remove('hidden');
+  void loadAiSettings();
+}
+
+function closeSettingsMenu() {
+  const overlay = el('settingsOverlay');
+  if (!overlay) return;
+  overlay.hidden = true;
+  overlay.classList.add('hidden');
+}
+
+async function loadAiSettings() {
+  try {
+    const res = await fetch('/api/settings/ai');
+    if (!res.ok) return;
+    const settings = await res.json();
+    const radio = document.querySelector(`input[name="aiMode"][value="${settings.mode}"]`);
+    if (radio) radio.checked = true;
+    if (el('ollamaUrlInput')) el('ollamaUrlInput').value = settings.ollamaUrl || 'http://127.0.0.1:11434';
+    if (el('ollamaModelInput')) el('ollamaModelInput').value = settings.ollamaLiveModel || 'qwen2.5:3b';
+    if (el('geminiKeyHint')) {
+      el('geminiKeyHint').textContent = settings.geminiConfigured
+        ? `Clave guardada: ${settings.geminiKeyHint}. Deja el campo vacío para conservarla.`
+        : 'Consigue una clave gratis en Google AI Studio.';
+    }
+    syncAiSettingsFields();
+  } catch {
+    // keep defaults if the panel is offline
+  }
+}
+
+async function saveAiSettings(clearGeminiKey = false) {
+  const statusEl = el('aiSettingsStatus');
+  if (statusEl) statusEl.textContent = 'Guardando...';
+  try {
+    const res = await fetch('/api/settings/ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: selectedAiMode(),
+        geminiApiKey: el('geminiApiKeyInput')?.value || '',
+        clearGeminiKey,
+        ollamaUrl: el('ollamaUrlInput')?.value || '',
+        ollamaLiveModel: el('ollamaModelInput')?.value || '',
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'No se pudo guardar');
+    if (el('geminiApiKeyInput')) el('geminiApiKeyInput').value = '';
+    await loadAiSettings();
+    if (statusEl) statusEl.textContent = 'Motor actualizado.';
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err instanceof Error ? err.message : 'No se pudo guardar';
+  }
+}
+
+document.querySelectorAll('input[name="aiMode"]').forEach((input) => {
+  input.addEventListener('change', syncAiSettingsFields);
+});
+document.querySelectorAll('[data-open-settings]').forEach((btn) => {
+  btn.addEventListener('click', openSettingsMenu);
+});
+el('closeSettingsBtn')?.addEventListener('click', closeSettingsMenu);
+el('settingsBackdrop')?.addEventListener('click', closeSettingsMenu);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeSettingsMenu();
+});
+el('saveAiSettingsBtn')?.addEventListener('click', () => saveAiSettings(false));
+el('clearGeminiKeyBtn')?.addEventListener('click', () => saveAiSettings(true));
+
 fetch('/api/status')
   .then((r) => r.json())
   .then(renderState)
   .catch(() => {});
 
 void loadHomeDashboard();
+void loadAiSettings();
 connectWebSocket();

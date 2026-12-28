@@ -14,6 +14,7 @@ import {
 } from './engine/mathEngine.js';
 import { buildChampionRuneAndItemSetup } from './engine/runeAndBuildBuilder.js';
 import { AiOrchestratorService } from './services/aiOrchestrator.js';
+import { AiSettingsStore } from './services/aiSettingsStore.js';
 import { LcuConnectorService } from './services/lcuConnector.js';
 import { LiveClientMonitorService } from './services/liveClientMonitor.js';
 import { type DemoScenarioName, getDemoScenario } from './services/mockScenarios.js';
@@ -39,6 +40,7 @@ export interface ServerDeps {
   lcuConnector?: LcuConnectorService;
   liveMonitor?: LiveClientMonitorService;
   aiOrchestrator?: AiOrchestratorService;
+  aiSettingsStore?: AiSettingsStore;
   profileStore?: ProfileStoreService;
   playerStats?: PlayerStatsSyncService;
   ttsService?: TtsService;
@@ -53,6 +55,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   const lcuConnector = deps.lcuConnector ?? new LcuConnectorService(patchService);
   const liveMonitor = deps.liveMonitor ?? new LiveClientMonitorService();
   const aiOrchestrator = deps.aiOrchestrator ?? new AiOrchestratorService(patchService);
+  const aiSettingsStore = deps.aiSettingsStore ?? new AiSettingsStore();
   const profileStore = deps.profileStore ?? new ProfileStoreService();
   const playerStats = deps.playerStats ?? new PlayerStatsSyncService(patchService);
   const ttsService = deps.ttsService ?? new TtsService();
@@ -207,8 +210,10 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       mathSnapshot,
       lastAdvice,
       aiProviders: {
-        geminiConfigured: Boolean(config.geminiApiKey),
-        ollamaUrl: config.ollamaUrl,
+        mode: aiOrchestrator.getMode(),
+        geminiConfigured: aiSettingsStore.getPublicSettings().geminiConfigured,
+        ollamaUrl: aiSettingsStore.getSettings().ollamaUrl,
+        ollamaLiveModel: aiSettingsStore.getSettings().ollamaLiveModel,
         riotApiConfigured: Boolean(config.riotApiKey),
       },
     };
@@ -462,6 +467,28 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       color: { dark: '#F0E6D2', light: '#090E1A' },
     });
     res.json({ url, qrDataUrl });
+  });
+
+  app.get('/api/settings/ai', (_req, res) => {
+    res.json(aiSettingsStore.getPublicSettings());
+  });
+
+  app.post('/api/settings/ai', async (req, res) => {
+    try {
+      const saved = await aiSettingsStore.save({
+        mode: req.body?.mode,
+        geminiApiKey: req.body?.geminiApiKey,
+        clearGeminiKey: req.body?.clearGeminiKey,
+        ollamaUrl: req.body?.ollamaUrl,
+        ollamaLiveModel: req.body?.ollamaLiveModel,
+      });
+      aiOrchestrator.applySettings(saved);
+      const state = computeState();
+      broadcast('state', state);
+      res.json({ ok: true, settings: aiSettingsStore.getPublicSettings(), state });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'No se pudieron guardar los ajustes de IA.' });
+    }
   });
 
   app.post('/api/settings/autopilot', async (req, res) => {
@@ -836,6 +863,13 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     autoApplySpells = loadedProfile.autoApplySpells !== false;
     allowManualLcuHover = loadedProfile.allowManualLcuHover === true;
     autopilotEnabled = startPollers;
+
+    if (!deps.aiOrchestrator) {
+      const aiSettings = await aiSettingsStore.load();
+      aiOrchestrator.applySettings(aiSettings);
+    } else {
+      await aiSettingsStore.load();
+    }
 
     await patchService.syncPatch();
     await playerStats.loadCached();
