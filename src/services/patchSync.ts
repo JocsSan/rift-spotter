@@ -49,6 +49,7 @@ const ANTI_HEAL_IDS = new Set([3123, 3916, 3076, 6609, 3033, 3075, 3165]);
 const ARMOR_PEN_IDS = new Set([3071, 3036, 3033, 3142, 6694, 3035]);
 const MAGIC_PEN_IDS = new Set([3135, 3137, 4645, 3020, 4630]);
 const SUPPORT_UTILITY_IDS = new Set([3190, 3109, 3107, 3050, 3222, 4643, 2065, 3504, 6616, 6617, 6620, 6621]);
+const SWIFTPLAY_STARTER_IDS = new Set([2051, 3112, 3177, 3184]);
 
 function normalizeKey(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -267,7 +268,9 @@ export class PatchSyncService {
       if (!Number.isFinite(id)) continue;
 
       const map11 = raw.maps ? raw.maps['11'] !== false : true;
-      const purchasable = Boolean(raw.gold?.purchasable ?? true) && raw.inStore !== false && map11;
+      const purchasable =
+        SWIFTPLAY_STARTER_IDS.has(id) ||
+        (Boolean(raw.gold?.purchasable ?? true) && raw.inStore !== false && map11);
       const tags = raw.tags ?? [];
       const stats = raw.stats ?? {};
       const desc = (raw.description ?? '').toLowerCase();
@@ -438,7 +441,7 @@ export class PatchSyncService {
 
   isValidItemId(id: number): boolean {
     const item = this.itemsById.get(id);
-    return Boolean(item && item.purchasable);
+    return Boolean(item && (item.purchasable || SWIFTPLAY_STARTER_IDS.has(id)));
   }
 
   getChampionByNumericId(championId: number): PatchChampion | undefined {

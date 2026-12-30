@@ -17,7 +17,6 @@ import { AiOrchestratorService } from './services/aiOrchestrator.js';
 import { AiSettingsStore } from './services/aiSettingsStore.js';
 import { LcuConnectorService } from './services/lcuConnector.js';
 import { LiveClientMonitorService } from './services/liveClientMonitor.js';
-import { type DemoScenarioName, getDemoScenario } from './services/mockScenarios.js';
 import { OpggMetaService } from './services/opggMetaService.js';
 import { PatchSyncService } from './services/patchSync.js';
 import { buildMacroCoachReport, PlayerStatsSyncService } from './services/playerStatsSync.js';
@@ -62,7 +61,6 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   const opggService = deps.opggService ?? new OpggMetaService();
   const listenPort = deps.port ?? config.port;
 
-  let demoScenario: string | null = null;
   let lastAdvice: CopilotAdviceResponse | null = null;
   let autoApplySetup = true;
   let autoApplySpells = true;
@@ -121,7 +119,15 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
   function getEffectiveChampSelect(): LcuChampSelectState | null {
     const raw = lcuConnector.getChampSelectState();
-    if (raw?.active && raw.localAssignedPosition !== 'UNKNOWN') {
+    const swiftplayRoles = new Set(
+      (raw?.swiftplaySlots ?? [])
+        .map((slot) => slot.assignedPosition)
+        .filter((role) => role !== 'UNKNOWN'),
+    );
+    if (raw?.active && swiftplayRoles.size > 1) {
+      lastLcuAssignedRole = null;
+      liveMonitor.setInheritedLcuRole(null);
+    } else if (raw?.active && raw.localAssignedPosition !== 'UNKNOWN') {
       lastLcuAssignedRole = raw.localAssignedPosition;
       liveMonitor.setInheritedLcuRole(lastLcuAssignedRole);
     }
@@ -136,24 +142,39 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     };
   }
 
+  function clearInjectedMocks(): void {
+    const hadLiveMock = liveMonitor.hasMockData();
+    const hadChampSelectMock = lcuConnector.hasMockChampSelect();
+    if (!hadLiveMock && !hadChampSelectMock) return;
+    if (hadLiveMock) liveMonitor.setMockState(null);
+    if (hadChampSelectMock) lcuConnector.setMockChampSelect(null);
+  }
+
   function computeState(): AppStatePayload {
+    const realLive = Boolean(liveMonitor.getLiveData());
+    const realChampSelect = lcuConnector.hasRealChampSelect();
+    if (realLive || realChampSelect) {
+      clearInjectedMocks();
+    }
+
     const liveData = liveMonitor.getCurrentData();
     const champSelect = getEffectiveChampSelect();
 
     let mode: AppMode = 'IDLE';
-    if (demoScenario === 'champ_select_demo' && champSelect) {
-      mode = 'DEMO_CHAMP_SELECT';
-    } else if (demoScenario && liveData) {
-      mode = 'DEMO_IN_GAME';
-    } else if (liveData) {
+    if (realLive || liveData) {
       mode = 'IN_GAME';
-    } else if (champSelect?.active) {
+    } else if (realChampSelect || champSelect?.active) {
       mode = 'CHAMP_SELECT';
     }
 
-    const mathSnapshot = liveData
-      ? buildGameMathSnapshot(liveData, patchService, liveMonitor.getTrackerContext(), opggService)
-      : null;
+    let mathSnapshot = null;
+    if (liveData) {
+      try {
+        mathSnapshot = buildGameMathSnapshot(liveData, patchService, liveMonitor.getTrackerContext(), opggService);
+      } catch {
+        mathSnapshot = null;
+      }
+    }
     if (mathSnapshot?.myChampion) {
       void patchService.ensureChampionSpellsLoaded(mathSnapshot.myChampion);
       scheduleOpggBuildRefresh(mathSnapshot.myChampion, mathSnapshot.myRole);
@@ -161,6 +182,13 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     if (champSelect?.active && champSelect.localChampionName && champSelect.localChampionName !== 'Sin elegir') {
       void patchService.ensureChampionSpellsLoaded(champSelect.localChampionName);
       scheduleOpggBuildRefresh(champSelect.localChampionName, champSelect.localAssignedPosition);
+    }
+    if (champSelect?.active) {
+      for (const slot of champSelect.swiftplaySlots ?? []) {
+        if (slot.championId <= 0 || !slot.championName || slot.championName === 'Sin elegir') continue;
+        void patchService.ensureChampionSpellsLoaded(slot.championName);
+        scheduleOpggBuildRefresh(slot.championName, slot.assignedPosition);
+      }
     }
     const currentProfile = profileStore.getProfile();
     const draftRecommendation = champSelect?.active
@@ -194,12 +222,12 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
     return {
       mode,
+      appVersion: config.appVersion,
       patchVersion: patchService.getPatchVersion(),
       summonerName: playerStats.getSnapshot()?.summonerName,
       lcuConnected: lcuConnector.isConnected(),
       lcuPhase: lcuConnector.getPhase(),
       liveConnected: liveMonitor.isConnected(),
-      demoScenario,
       autoApplySetup,
       autoApplySpells,
       allowManualLcuHover,
@@ -228,6 +256,47 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     }
   }
 
+  function isSwiftplayChampSelect(cs: LcuChampSelectState | null | undefined): boolean {
+    return Boolean(cs && (cs.timerPhase === 'SWIFTPLAY' || cs.gameMode === 'SWIFTPLAY'));
+  }
+
+  function enemySetupFlags(cs: LcuChampSelectState): {
+    enemyHasHighHeal: boolean;
+    enemyHeavyCc: boolean;
+    enemyHeavyAp: boolean;
+    enemyHeavyAd: boolean;
+    enemyTankCount: number;
+  } {
+    const enemyTags = (cs.theirTeam ?? [])
+      .filter((s) => s.championId > 0)
+      .map((s) => patchService.getChampionTags(s.championName));
+    return {
+      enemyHasHighHeal: enemyTags.some((t) => t.highHealing),
+      enemyHeavyCc: enemyTags.filter((t) => t.hasHardCC).length >= 2,
+      enemyHeavyAp: enemyTags.filter((t) => t.damageProfile === 'AP' || t.damageProfile === 'HYBRID').length >= 3,
+      enemyHeavyAd: enemyTags.filter((t) => t.damageProfile === 'AD' || t.damageProfile === 'HYBRID').length >= 3,
+      enemyTankCount: enemyTags.filter((t) => t.isTank).length,
+    };
+  }
+
+  function buildSetupForChampionRole(
+    championName: string,
+    role: Role,
+    cs: LcuChampSelectState,
+  ) {
+    const flags = enemySetupFlags(cs);
+    return buildChampionRuneAndItemSetup(
+      {
+        championName,
+        role: role === 'UNKNOWN' ? 'MIDDLE' : role,
+        ...flags,
+        opggBuild: opggService.getChampionBuild(championName, role === 'UNKNOWN' ? 'MIDDLE' : role),
+        gameMode: cs.gameMode ?? lcuConnector.getGameMode(),
+      },
+      patchService,
+    );
+  }
+
   async function executeSetupApply(): Promise<{
     ok: boolean;
     runeResult?: { ok: boolean; message: string };
@@ -237,6 +306,61 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     const state = computeState();
     if (!state.champSelect || !state.draftRecommendation) {
       return { ok: false, error: 'No hay Champ Select activo.' };
+    }
+
+    const cs = state.champSelect;
+    const swiftplaySlots = (cs.swiftplaySlots ?? []).filter((slot) => slot.championId > 0 && slot.championName !== 'Sin elegir');
+    if (isSwiftplayChampSelect(cs) && swiftplaySlots.length > 0) {
+      const prepared = swiftplaySlots.map((slot) => {
+        const role = slot.assignedPosition === 'UNKNOWN' ? cs.localAssignedPosition : slot.assignedPosition;
+        const setup = buildSetupForChampionRole(slot.championName, role, cs);
+        return { slot, role, setup };
+      });
+      const primary =
+        prepared.find((entry) => entry.slot.championId === cs.localChampionId && entry.role === cs.localAssignedPosition) ??
+        prepared[0];
+
+      const runeResult = await lcuConnector.applyRunePage(primary.setup.runePage);
+      const itemResult = await lcuConnector.applyItemSets(
+        prepared.map((entry) => ({
+          championId: entry.slot.championId,
+          title: entry.setup.itemSet.title,
+          blocks: entry.setup.itemSet.blocks,
+          role: entry.role,
+        })),
+      );
+      const slotResult = await lcuConnector.applySwiftplaySlotLoadouts(
+        prepared.map((entry) => ({
+          slotIndex: entry.slot.slotIndex,
+          championId: entry.slot.championId,
+          role: entry.role,
+          spell1Id: entry.setup.recommendedSpells.spell1Id,
+          spell2Id: entry.setup.recommendedSpells.spell2Id,
+          runePage: entry.setup.runePage,
+        })),
+        autoApplySpells,
+      );
+
+      const labels = prepared
+        .map((entry) => `${entry.slot.championName} (${entry.role === 'UNKNOWN' ? 'Flex' : entry.role})`)
+        .join(' + ');
+      const spellMsg = autoApplySpells
+        ? ` Hechizos por rol: ${prepared.map((entry) => `${entry.role}: ${entry.setup.recommendedSpells.label}`).join(' · ')}.`
+        : '';
+      const ok = runeResult.ok && itemResult.ok && slotResult.ok;
+
+      autoSetupStatus = {
+        ok,
+        championId: cs.localChampionId,
+        championName: cs.localChampionName,
+        archetypeLabel: primary.setup.archetypeLabel ?? 'Adaptativo',
+        message: `${itemResult.message} ${slotResult.message} Builds: ${labels}.${spellMsg}`.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      broadcast('state', computeState());
+      broadcast('auto_setup', autoSetupStatus);
+      return { ok, runeResult, itemResult };
     }
 
     const runeResult = await lcuConnector.applyRunePage(state.draftRecommendation.recommendedRunePage);
@@ -312,11 +436,20 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     const draftRec = analyzeDraftComposition(cs, patchService, playerStats, opggService);
 
     // 1. Zero-click Auto-Runes, Shop Item Set & optional Spells whenever champion, role, OP.GG runes, or draft-reactive item set changes
-    if (autoApplySetup && cs.localChampionId > 0 && cs.localChampionName !== 'Sin elegir') {
+    const swiftplayFilled = (cs.swiftplaySlots ?? []).filter((slot) => slot.championId > 0 && slot.championName !== 'Sin elegir');
+    const hasSetupTarget =
+      (cs.localChampionId > 0 && cs.localChampionName !== 'Sin elegir') || swiftplayFilled.length > 0;
+    if (autoApplySetup && hasSetupTarget) {
       const itemBlocksSig = draftRec.recommendedItemSet.blocks
         .map((b) => b.items.map((i) => i.id).join(','))
         .join('|');
-      const setupSig = `${cs.localChampionId}:${cs.localAssignedPosition}:${autoApplySpells}:${draftRec.recommendedRunePage.selectedPerkIds.join(',')}:${itemBlocksSig}`;
+      const swiftplaySig = swiftplayFilled
+        .map((slot) => {
+          const build = opggService.getChampionBuild(slot.championName, slot.assignedPosition);
+          return `${slot.slotIndex}:${slot.championId}:${slot.assignedPosition}:${build?.coreItemIds?.join(',') ?? ''}:${build?.runePage?.selectedPerkIds?.join(',') ?? ''}`;
+        })
+        .join('|');
+      const setupSig = `${cs.localChampionId}:${cs.localAssignedPosition}:${autoApplySpells}:${draftRec.recommendedRunePage.selectedPerkIds.join(',')}:${itemBlocksSig}:${swiftplaySig}`;
       if (setupSig !== lastAutoAppliedSig) {
         if (setupDebounceTimer) clearTimeout(setupDebounceTimer);
         setupDebounceTimer = setTimeout(() => {
@@ -359,7 +492,15 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   }
 
   // Forward live events to connected phones + Zero-click Autopilot
+  liveMonitor.on('connected', () => {
+    clearInjectedMocks();
+    broadcast('state', computeState());
+  });
+
   liveMonitor.on('dataUpdate', () => {
+    if (liveMonitor.getLiveData()) {
+      clearInjectedMocks();
+    }
     const state = computeState();
     broadcast('state', state);
 
@@ -401,8 +542,20 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   });
 
   lcuConnector.on('champSelectUpdate', () => {
+    if (lcuConnector.hasRealChampSelect()) {
+      clearInjectedMocks();
+    }
     const rawCs = lcuConnector.getChampSelectState();
-    if (rawCs?.active && rawCs.localAssignedPosition !== 'UNKNOWN') {
+    const swiftplayRoles = new Set(
+      (rawCs?.swiftplaySlots ?? [])
+        .map((slot) => slot.assignedPosition)
+        .filter((role) => role !== 'UNKNOWN'),
+    );
+    if (rawCs?.active && swiftplayRoles.size > 1) {
+      // Two Swiftplay roles: wait for Live Client position/spells instead of locking the first preference.
+      lastLcuAssignedRole = null;
+      liveMonitor.setInheritedLcuRole(null);
+    } else if (rawCs?.active && rawCs.localAssignedPosition !== 'UNKNOWN') {
       lastLcuAssignedRole = rawCs.localAssignedPosition;
       liveMonitor.setInheritedLcuRole(lastLcuAssignedRole);
     }
@@ -519,9 +672,9 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     }
 
     const state = computeState();
-    if (rawType === 'draft' || state.mode === 'CHAMP_SELECT' || state.mode === 'DEMO_CHAMP_SELECT') {
+    if (rawType === 'draft' || state.mode === 'CHAMP_SELECT') {
       if (!state.champSelect || !state.draftRecommendation) {
-        res.status(409).json({ error: 'No hay Selección de Campeones activa ni escenario demo de Draft.' });
+        res.status(409).json({ error: 'No hay Selección de Campeones activa.' });
         return;
       }
       const advice = await aiOrchestrator.getDraftAdvice(state.champSelect, state.draftRecommendation);
@@ -533,7 +686,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
     const liveData = liveMonitor.getCurrentData();
     if (!liveData || !state.mathSnapshot) {
-      res.status(409).json({ error: 'No hay partida activa detectada. Inicia una partida o activa el Modo Demo.' });
+      res.status(409).json({ error: 'No hay partida activa detectada.' });
       return;
     }
 
@@ -568,6 +721,21 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       return;
     }
     const cs = getEffectiveChampSelect();
+    if (isSwiftplayChampSelect(cs) && (cs?.swiftplaySlots ?? []).some((slot) => slot.championId > 0)) {
+      try {
+        const result = await executeSetupApply();
+        const state = computeState();
+        res.json({
+          ok: result.ok,
+          message: state.autoSetupStatus?.message ?? 'Builds de Modo rápido aplicadas por rol.',
+          championName,
+          state,
+        });
+      } catch (err) {
+        res.status(500).json({ ok: false, error: (err as Error).message });
+      }
+      return;
+    }
     const rawRole = typeof req.body?.role === 'string' ? req.body.role.toUpperCase().trim() : '';
     const role: Role = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'].includes(rawRole)
       ? (rawRole as Role)
@@ -597,6 +765,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
         enemyHeavyAd,
         enemyTankCount,
         opggBuild,
+        gameMode: cs?.gameMode ?? lcuConnector.getGameMode(),
       },
       patchService,
     );
@@ -687,44 +856,6 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     const state = computeState();
     broadcast('state', state);
     res.json({ ok: true, direction: dir, state });
-  });
-
-  app.post('/api/demo/:scenario', (req, res) => {
-    const scenario = req.params.scenario;
-    aiOrchestrator.clearCache();
-    lastAdvice = null;
-    lastAutoAppliedSig = '';
-    lastDraftAdviceSig = '';
-    autoSetupStatus = null;
-    hasSentInitialGameplan = false;
-    manualRoleOverride = 'AUTO';
-    lastLcuAssignedRole = null;
-    liveMonitor.setInheritedLcuRole(null);
-    liveMonitor.setRoleOverride('AUTO');
-
-    if (scenario === 'off') {
-      demoScenario = null;
-      liveMonitor.setMockState(null);
-      lcuConnector.setMockChampSelect(null);
-      const state = computeState();
-      broadcast('state', state);
-      res.json({ ok: true, scenario: null, state });
-      return;
-    }
-
-    if (!['jungle_midgame', 'support_midgame', 'top_earlygame', 'champ_select_demo'].includes(scenario)) {
-      res.status(400).json({ error: 'Escenario demo desconocido.' });
-      return;
-    }
-
-    demoScenario = scenario;
-    const mock = getDemoScenario(scenario as DemoScenarioName);
-    liveMonitor.setMockState(mock.liveData);
-    lcuConnector.setMockChampSelect(mock.champSelect);
-
-    const state = computeState();
-    broadcast('state', state);
-    res.json({ ok: true, scenario, state });
   });
 
   app.get('/api/profile', (_req, res) => {

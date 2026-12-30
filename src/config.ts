@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readAppVersion } from './utils/appVersion.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,6 +41,7 @@ const DATA_DIR = (process.env.RIFT_SPOTTER_DATA ?? '').trim()
   : path.join(ROOT_DIR, 'data');
 
 export const config = {
+  appVersion: readAppVersion(),
   rootDir: ROOT_DIR,
   dataDir: DATA_DIR,
   patchCacheDir: path.join(DATA_DIR, 'patch-cache'),

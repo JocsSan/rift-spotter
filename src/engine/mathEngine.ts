@@ -833,6 +833,7 @@ export function computeBuildRoute(
       enemyHasShields: threatAnalysis.needsAntiShield,
       opggBuild,
       ownedItemIds: ownedCompletedIds,
+      gameMode: liveData.gameData.gameMode,
     },
     patchService,
   );
@@ -1355,6 +1356,7 @@ export function computeCandidateItems(
         enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
         enemyHasShields: threatAnalysis.needsAntiShield,
         opggBuild,
+        gameMode: liveData.gameData.gameMode,
       },
       patchService,
     );
@@ -1669,6 +1671,7 @@ export function computeEarlyMidLateBuild(
         enemyHeavyAp: threatAnalysis.apThreatPct >= 52,
         enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
         enemyHasShields: threatAnalysis.needsAntiShield,
+        gameMode: liveData.gameData.gameMode,
       },
       patchService,
     );
@@ -3148,6 +3151,9 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
   }
 
   // 2. Top pit: Voidgrubs (6:00) -> Herald (14:00) -> Baron (20:00, respawn 6:00)
+  // Swiftplay 2026: no Larvas/Heraldo; Barón aparece a los 12:00.
+  const isSwiftplay = (liveData.gameData.gameMode ?? '').toUpperCase() === 'SWIFTPLAY';
+  const baronSpawnSec = isSwiftplay ? 720 : 1200;
   const baronKills = events.filter((e) => e.EventName === 'BaronKill');
   const lastBaron = baronKills[baronKills.length - 1];
   let baronBuff: BaronBuffState | null = null;
@@ -3195,8 +3201,8 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
       detail: holders.length > 0 ? `${holders.length} activos` : undefined,
       tone: 'warn',
     });
-  } else if (gameTime >= 1140 || lastBaron) {
-    const nextBaronAt = lastBaron ? Math.floor(lastBaron.EventTime) + 360 : 1200;
+  } else if (gameTime >= baronSpawnSec - 60 || lastBaron) {
+    const nextBaronAt = lastBaron ? Math.floor(lastBaron.EventTime) + 360 : baronSpawnSec;
     const baronRem = nextBaronAt - gameTime;
     if (baronRem <= 0) {
       timers.push({
@@ -3223,7 +3229,7 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
         voiceAlert = `Barón en ${baronRem} segundos. Prepara visión en río superior y limpia oleadas.`;
       }
     }
-  } else if (gameTime < 840) {
+  } else if (!isSwiftplay && gameTime < 840) {
     const hordeKills = events.filter((e) => e.EventName === 'HordeKill');
     if (hordeKills.length < 3) {
       const grubsRem = 360 - gameTime;
@@ -3248,7 +3254,7 @@ export function computeObjectiveTimers(liveData: LiveGameData): {
         tone: heraldRem <= 50 ? 'warn' : 'primary',
       });
     }
-  } else {
+  } else if (!isSwiftplay) {
     const heraldKilled = events.some((e) => e.EventName === 'HeraldKill');
     if (!heraldKilled) {
       timers.push({
@@ -4750,6 +4756,7 @@ export function analyzeDraftComposition(
       enemyTankCount,
       enemyHasShields,
       opggBuild: opggLocalBuild,
+      gameMode: champSelect.gameMode,
     },
     patchService,
   );

@@ -13,7 +13,7 @@
     "dist:win": "npm run build && electron-builder --win nsis --x64",
     "dist:mac": "npm run build && electron-builder --mac dmg",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/tests/mathEngine.test.ts src/tests/aiOrchestrator.test.ts src/tests/server.test.ts src/tests/lolPaths.test.ts src/tests/aiSettings.test.ts"
+    "test": "tsx --test src/tests/mathEngine.test.ts src/tests/aiOrchestrator.test.ts src/tests/server.test.ts src/tests/lolPaths.test.ts src/tests/aiSettings.test.ts src/tests/appVersion.test.ts"
   },
   "build": {
     "appId": "com.riftspotter.desktop",

@@ -50,6 +50,7 @@ function ensureUserEnvFile(envPath) {
 function loadDesktopEnv() {
   process.env.RIFT_SPOTTER_ROOT = resolveAppRoot();
   process.env.RIFT_SPOTTER_DATA = path.join(app.getPath('userData'), 'data');
+  process.env.RIFT_SPOTTER_VERSION = app.getVersion();
 
   if (app.isPackaged) {
     const userEnvPath = resolveEnvPath();
@@ -93,7 +94,7 @@ function showPcPanel() {
 
 function createTray() {
   tray = new Tray(loadTrayIcon());
-  tray.setToolTip('Rift Spotter');
+  tray.setToolTip(`Rift Spotter ${app.getVersion()}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Abrir panel PC', click: () => showPcPanel() },
@@ -109,7 +110,10 @@ function createTray() {
       {
         label: 'Abrir vista movil',
         click: () => {
-          if (started) void shell.openExternal(`http://127.0.0.1:${started.port}`);
+          showMainWindow();
+          if (started && mainWindow) {
+            void mainWindow.loadURL(`http://127.0.0.1:${started.port}/`);
+          }
         },
       },
       {
@@ -137,7 +141,7 @@ function createMainWindow() {
     height: 820,
     minWidth: 720,
     minHeight: 640,
-    title: 'Rift Spotter',
+    title: `Rift Spotter ${app.getVersion()}`,
     autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: false,
@@ -149,6 +153,21 @@ function createMainWindow() {
     if (isQuitting) return;
     event.preventDefault();
     mainWindow?.hide();
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      const localHosts = new Set(['127.0.0.1', 'localhost', started?.lanIp].filter(Boolean));
+      if (started && localHosts.has(parsed.hostname) && Number(parsed.port || '80') === started.port) {
+        void mainWindow?.loadURL(url);
+        return { action: 'deny' };
+      }
+    } catch {
+      // Fall through to the system browser for malformed URLs.
+    }
+    void shell.openExternal(url);
+    return { action: 'deny' };
   });
 
   if (started) {

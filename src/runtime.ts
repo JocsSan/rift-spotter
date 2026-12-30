@@ -32,8 +32,9 @@ export function printCopilotBanner(started: StartedCopilot): void {
   const { server, displayPort, mobileUrl, pcUrl } = started;
 
   console.log('\n==================================================');
-  console.log('   LoL Copiloto IA (PC <-> Telefono) INICIADO');
+  console.log(`   Rift Spotter ${config.appVersion} INICIADO`);
   console.log('==================================================');
+  console.log(`Version app   : ${config.appVersion}`);
   console.log(`Parche activo : ${server.patchService.getPatchVersion()}`);
   console.log(`Motor Cloud   : ${config.geminiApiKey ? `${config.geminiPrimaryModel} (Configurado)` : 'Sin GEMINI_API_KEY (usando Ollama/Motor Local)'}`);
   console.log(`Ollama Local  : ${config.ollamaUrl} (${config.ollamaLiveModel})`);
@@ -45,6 +46,5 @@ export function printCopilotBanner(started: StartedCopilot): void {
   qrcodeTerminal.generate(mobileUrl, { small: true });
 
   console.log('\nEsperando cliente de LoL (LCU) o partida en vivo (127.0.0.1:2999)...');
-  console.log(`Puerto local  : ${displayPort}`);
-  console.log('Tip: Tambien puedes activar el Modo Demo directo desde tu celular.\n');
+  console.log(`Puerto local  : ${displayPort}\n`);
 }

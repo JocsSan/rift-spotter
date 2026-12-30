@@ -5,11 +5,25 @@ import { createCopilotServer } from '../server.js';
 import { AiOrchestratorService } from '../services/aiOrchestrator.js';
 import { LcuConnectorService } from '../services/lcuConnector.js';
 import { LiveClientMonitorService } from '../services/liveClientMonitor.js';
-import { getDemoScenario } from '../services/mockScenarios.js';
+import { getDemoScenario, type DemoScenarioName } from '../services/mockScenarios.js';
 import { OpggMetaService, type OpggChampionBuild } from '../services/opggMetaService.js';
 import { PatchSyncService } from '../services/patchSync.js';
 
-test('Server REST endpoints work end-to-end across demo scenarios including unified autopilot', async () => {
+function injectTestScenario(
+  server: ReturnType<typeof createCopilotServer>,
+  scenario: DemoScenarioName,
+): void {
+  const mock = getDemoScenario(scenario);
+  server.liveMonitor.setMockState(mock.liveData);
+  server.lcuConnector.setMockChampSelect(mock.champSelect);
+}
+
+function clearTestScenario(server: ReturnType<typeof createCopilotServer>): void {
+  server.liveMonitor.setMockState(null);
+  server.lcuConnector.setMockChampSelect(null);
+}
+
+test('Server REST endpoints work end-to-end across injected live/champ-select states including unified autopilot', async () => {
   const patchService = new PatchSyncService();
   const aiOrchestrator = new AiOrchestratorService(patchService, {
     geminiApiKey: '',
@@ -28,12 +42,19 @@ test('Server REST endpoints work end-to-end across demo scenarios including unif
   try {
     const statusRes = await fetch(`${baseUrl}/api/status`);
     assert.equal(statusRes.status, 200);
-    const statusData = (await statusRes.json()) as { mode: string; patchVersion: string; autoApplySetup: boolean };
+    const statusData = (await statusRes.json()) as {
+      mode: string;
+      appVersion: string;
+      patchVersion: string;
+      autoApplySetup: boolean;
+    };
     assert.equal(statusData.mode, 'IDLE');
     assert.equal(statusData.autoApplySetup, true);
+    assert.match(statusData.appVersion, /^\d+\.\d+\.\d+/);
+    assert.equal(server.computeState().appVersion, statusData.appVersion);
 
-    const demoRes = await fetch(`${baseUrl}/api/demo/jungle_midgame`, { method: 'POST' });
-    assert.equal(demoRes.status, 200);
+    injectTestScenario(server, 'jungle_midgame');
+    assert.equal(server.computeState().mode, 'IN_GAME');
 
     for (const type of ['autopilot', 'build', 'macro', 'objective']) {
       const advRes = await fetch(`${baseUrl}/api/advice/${type}`, { method: 'POST' });
@@ -57,25 +78,22 @@ test('Server REST endpoints work end-to-end across demo scenarios including unif
     assert.equal(flipData.ok, true);
     assert.equal(flipData.state.mathSnapshot.tacticalPlan.jungleDirection, 'BOT_TO_TOP');
 
-    const supRes = await fetch(`${baseUrl}/api/demo/support_midgame`, { method: 'POST' });
-    assert.equal(supRes.status, 200);
+    injectTestScenario(server, 'support_midgame');
     const supAdviceRes = await fetch(`${baseUrl}/api/advice/autopilot`, { method: 'POST' });
     assert.equal(supAdviceRes.status, 200);
     const supAdvice = (await supAdviceRes.json()) as { role: string };
     assert.equal(supAdvice.role, 'UTILITY');
 
-    const csRes = await fetch(`${baseUrl}/api/demo/champ_select_demo`, { method: 'POST' });
-    assert.equal(csRes.status, 200);
+    injectTestScenario(server, 'champ_select_demo');
     const applyRes = await fetch(`${baseUrl}/api/lcu/apply-setup`, { method: 'POST' });
     assert.equal(applyRes.status, 200);
     const applyData = (await applyRes.json()) as { ok: boolean };
     assert.equal(applyData.ok, true);
 
-    const topRes = await fetch(`${baseUrl}/api/demo/top_earlygame`, { method: 'POST' });
-    assert.equal(topRes.status, 200);
-    const topData = (await topRes.json()) as { state: { mathSnapshot: { myRole: string; skillPlan: { adaptedFromMistake?: boolean } } } };
-    assert.equal(topData.state.mathSnapshot.myRole, 'TOP');
-    assert.equal(topData.state.mathSnapshot.skillPlan.adaptedFromMistake, true);
+    injectTestScenario(server, 'top_earlygame');
+    const topState = server.computeState();
+    assert.equal(topState.mathSnapshot?.myRole, 'TOP');
+    assert.equal(topState.mathSnapshot?.skillPlan?.adaptedFromMistake, true);
 
     const voicesRes = await fetch(`${baseUrl}/api/tts/voices`);
     assert.equal(voicesRes.status, 200);
@@ -93,8 +111,8 @@ test('Server REST endpoints work end-to-end across demo scenarios including unif
     assert.equal(staticRes.status, 200);
     assert.match(staticRes.headers.get('cache-control') || '', /no-store/i);
 
-    const offRes = await fetch(`${baseUrl}/api/demo/off`, { method: 'POST' });
-    assert.equal(offRes.status, 200);
+    clearTestScenario(server);
+    assert.equal(server.computeState().mode, 'IDLE');
   } finally {
     await server.stop();
   }
@@ -278,12 +296,10 @@ test('computeState does not enter an infinite microtask loop when OP.GG build re
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    const demo1 = await fetch(`${baseUrl}/api/demo/jungle_midgame`, { method: 'POST' });
-    assert.equal(demo1.status, 200);
+    injectTestScenario(server, 'jungle_midgame');
     await new Promise((r) => setTimeout(r, 100));
 
-    const demo2 = await fetch(`${baseUrl}/api/demo/champ_select_demo`, { method: 'POST' });
-    assert.equal(demo2.status, 200);
+    injectTestScenario(server, 'champ_select_demo');
     await new Promise((r) => setTimeout(r, 100));
 
     for (const [key, count] of callCounts.entries()) {
@@ -296,7 +312,7 @@ test('computeState does not enter an infinite microtask loop when OP.GG build re
   }
 });
 
-test('POST /api/settings/role overrides champ select role, carries into live game, and resets on demo off', async () => {
+test('POST /api/settings/role overrides champ select role and carries into live game', async () => {
   const patchService = new PatchSyncService();
   const aiOrchestrator = new AiOrchestratorService(patchService, {
     geminiApiKey: '',
@@ -312,8 +328,7 @@ test('POST /api/settings/role overrides champ select role, carries into live gam
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    const csDemo = await fetch(`${baseUrl}/api/demo/champ_select_demo`, { method: 'POST' });
-    assert.equal(csDemo.status, 200);
+    injectTestScenario(server, 'champ_select_demo');
 
     const roleRes = await fetch(`${baseUrl}/api/settings/role`, {
       method: 'POST',
@@ -343,12 +358,6 @@ test('POST /api/settings/role overrides champ select role, carries into live gam
     const carriedState = server.computeState();
     assert.equal(carriedState.manualRoleOverride, 'TOP');
     assert.equal(carriedState.mathSnapshot?.myRole, 'TOP');
-
-    // Reset on demo off
-    const offRes = await fetch(`${baseUrl}/api/demo/off`, { method: 'POST' });
-    assert.equal(offRes.status, 200);
-    const offData = (await offRes.json()) as { state: { manualRoleOverride: string } };
-    assert.equal(offData.state.manualRoleOverride, 'AUTO');
   } finally {
     await server.stop();
   }
@@ -602,4 +611,273 @@ test('LcuConnectorService.hoverChampionInChampSelect hovers during PLANNING / pr
     false,
     'Must NOT call /my-selection with fake selectedChampionId',
   );
+});
+
+test('Swiftplay lobby maps to champ select and a missing champ-select session does not drop LCU', async () => {
+  const patchService = new PatchSyncService();
+  const garen = patchService.getChampionByName('Garen');
+  assert.ok(garen);
+  const garenId = Number.parseInt(garen.key, 10);
+
+  const lcu = new LcuConnectorService(patchService, {
+    customRequester: async <T>(path: string): Promise<T> => {
+      if (path === '/lol-gameflow/v1/gameflow-phase') return 'Lobby' as T;
+      if (path === '/lol-gameflow/v1/session') {
+        return { phase: 'Lobby', gameData: { queue: { id: 480, gameMode: 'SWIFTPLAY' } } } as T;
+      }
+      if (path === '/lol-lobby/v2/lobby') {
+        return {
+          gameConfig: { queueId: 480, gameMode: 'SWIFTPLAY', showQuickPlaySlotSelection: true },
+          localMember: {
+            summonerId: 11,
+            firstPositionPreference: 'TOP',
+            playerSlots: [{ championId: garenId, positionPreference: 'TOP', spell1: 4, spell2: 12 }],
+          },
+          members: [],
+        } as T;
+      }
+      if (path === '/lol-champ-select/v1/session') {
+        throw new Error('404 champ select');
+      }
+      throw new Error(`Unexpected LCU call: ${path}`);
+    },
+  });
+
+  const mapped = lcu.mapLobbyToChampSelect(
+    {
+      gameConfig: { queueId: 480, gameMode: 'SWIFTPLAY' },
+      localMember: { summonerId: 11, firstPositionPreference: 'TOP' },
+    },
+    [{ championId: garenId, positionPreference: 'TOP', spell1: 4, spell2: 12 }],
+  );
+  assert.equal(mapped.active, true);
+  assert.equal(mapped.localChampionName, 'Garen');
+  assert.equal(mapped.localAssignedPosition, 'TOP');
+  assert.equal(mapped.timerPhase, 'SWIFTPLAY');
+  assert.equal(mapped.swiftplaySlots?.length, 1);
+
+  const nautilus = patchService.getChampionByName('Nautilus');
+  const warwick = patchService.getChampionByName('Warwick');
+  assert.ok(nautilus);
+  assert.ok(warwick);
+  const nautilusId = Number.parseInt(nautilus.key, 10);
+  const warwickId = Number.parseInt(warwick.key, 10);
+  const dual = lcu.mapLobbyToChampSelect(
+    {
+      gameConfig: { queueId: 480, gameMode: 'SWIFTPLAY' },
+      localMember: { summonerId: 11, firstPositionPreference: 'UTILITY', secondPositionPreference: 'JUNGLE' },
+    },
+    [
+      { championId: nautilusId, positionPreference: 'UTILITY', spell1: 14, spell2: 4 },
+      { championId: warwickId, positionPreference: 'JUNGLE', spell1: 11, spell2: 4 },
+    ],
+  );
+  assert.equal(dual.localAssignedPosition, 'UTILITY');
+  assert.equal(dual.swiftplaySlots?.length, 2);
+  assert.equal(dual.swiftplaySlots?.[0]?.assignedPosition, 'UTILITY');
+  assert.equal(dual.swiftplaySlots?.[1]?.assignedPosition, 'JUNGLE');
+  assert.equal(dual.swiftplaySlots?.[1]?.spell1Id, 11);
+
+  lcu.start();
+  await new Promise((r) => setTimeout(r, 80));
+  try {
+    assert.equal(lcu.isConnected(), true);
+    assert.equal(lcu.hasRealChampSelect(), true);
+    assert.equal(lcu.getChampSelectState()?.localChampionName, 'Garen');
+    assert.equal(lcu.getGameMode(), 'SWIFTPLAY');
+  } finally {
+    lcu.stop();
+  }
+});
+
+test('Swiftplay applies distinct runes, spells and item sets for both selected roles', async () => {
+  const patchService = new PatchSyncService();
+  const nautilus = patchService.getChampionByName('Nautilus');
+  const warwick = patchService.getChampionByName('Warwick');
+  assert.ok(nautilus);
+  assert.ok(warwick);
+  const nautilusId = Number.parseInt(nautilus.key, 10);
+  const warwickId = Number.parseInt(warwick.key, 10);
+
+  const supportSetup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Nautilus',
+      role: 'UTILITY',
+      enemyHasHighHeal: false,
+      enemyHeavyCc: false,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+      gameMode: 'SWIFTPLAY',
+    },
+    patchService,
+  );
+  const jungleSetup = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Warwick',
+      role: 'JUNGLE',
+      enemyHasHighHeal: false,
+      enemyHeavyCc: false,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+      gameMode: 'SWIFTPLAY',
+    },
+    patchService,
+  );
+
+  let slots = [
+    {
+      championId: nautilusId,
+      positionPreference: 'UTILITY',
+      skinId: nautilusId * 1000,
+      spell1: 14,
+      spell2: 4,
+      perks: '{"perkIds":[8439,8463,8429,8451,9105,9111,5005,5008,5001],"perkStyle":8400,"perkSubStyle":8000}',
+    },
+    {
+      championId: warwickId,
+      positionPreference: 'JUNGLE',
+      skinId: warwickId * 1000,
+      spell1: 11,
+      spell2: 4,
+      perks: '{"perkIds":[8369,8304,8313,8347,8126,8106,5007,5008,5001],"perkStyle":8300,"perkSubStyle":8100}',
+    },
+  ];
+  let writtenSets: Array<{ uid?: string; title?: string; associatedChampions?: number[] }> = [];
+
+  const lcu = new LcuConnectorService(patchService, {
+    forceConnected: true,
+    customRequester: async <T>(path: string, method?: string, body?: unknown): Promise<T> => {
+      if (path === '/lol-gameflow/v1/gameflow-phase') return 'Lobby' as T;
+      if (path === '/lol-gameflow/v1/session') {
+        return { phase: 'Lobby', gameData: { queue: { id: 480, gameMode: 'SWIFTPLAY' } } } as T;
+      }
+      if (path === '/lol-lobby/v2/lobby') {
+        return {
+          gameConfig: { queueId: 480, gameMode: 'SWIFTPLAY', showQuickPlaySlotSelection: true },
+          localMember: {
+            summonerId: 11,
+            firstPositionPreference: 'UTILITY',
+            secondPositionPreference: 'JUNGLE',
+            playerSlots: slots,
+          },
+          members: [],
+        } as T;
+      }
+      if (path === '/lol-lobby/v1/lobby/members/localMember/player-slots' && method === 'GET') {
+        return slots as T;
+      }
+      if (path === '/lol-lobby/v1/lobby/members/localMember/player-slots' && method === 'PUT') {
+        slots = body as typeof slots;
+        return slots as T;
+      }
+      if (path === '/lol-summoner/v1/current-summoner') return { summonerId: 11, puuid: 'p1' } as T;
+      if (path.startsWith('/lol-item-sets/v1/item-sets/') && method === 'GET') {
+        return { accountId: 11, itemSets: writtenSets } as T;
+      }
+      if (path.startsWith('/lol-item-sets/v1/item-sets/') && method === 'PUT') {
+        writtenSets = ((body as { itemSets?: typeof writtenSets }).itemSets ?? []) as typeof writtenSets;
+        return body as T;
+      }
+      if (path === '/lol-perks/v1/pages') {
+        return [{ id: 7, name: 'Editable', isEditable: true, isDeletable: true, current: true }] as T;
+      }
+      if (path.startsWith('/lol-perks/v1/pages/') || path === '/lol-perks/v1/currentpage' || path === '/lol-perks/v1/pages') {
+        return { id: 7 } as T;
+      }
+      if (path === '/lol-champ-select/v1/session') {
+        throw new Error('404 champ select');
+      }
+      throw new Error(`Unexpected LCU call: ${method ?? 'GET'} ${path}`);
+    },
+  });
+
+  lcu.start();
+  await new Promise((r) => setTimeout(r, 80));
+  try {
+    assert.equal(lcu.getChampSelectState()?.swiftplaySlots?.length, 2);
+
+    const items = await lcu.applyItemSets([
+      { championId: nautilusId, title: supportSetup.itemSet.title, blocks: supportSetup.itemSet.blocks, role: 'UTILITY' },
+      { championId: warwickId, title: jungleSetup.itemSet.title, blocks: jungleSetup.itemSet.blocks, role: 'JUNGLE' },
+    ]);
+    assert.equal(items.ok, true);
+    const copilotSets = writtenSets.filter((s) => (s.uid ?? '').startsWith('lol-copiloto-'));
+    assert.equal(copilotSets.length, 2);
+    assert.ok(copilotSets.some((s) => s.title === supportSetup.itemSet.title));
+    assert.ok(copilotSets.some((s) => s.title === jungleSetup.itemSet.title));
+
+    const loadouts = await lcu.applySwiftplaySlotLoadouts(
+      [
+        {
+          slotIndex: 0,
+          championId: nautilusId,
+          role: 'UTILITY',
+          spell1Id: supportSetup.recommendedSpells.spell1Id,
+          spell2Id: supportSetup.recommendedSpells.spell2Id,
+          runePage: supportSetup.runePage,
+        },
+        {
+          slotIndex: 1,
+          championId: warwickId,
+          role: 'JUNGLE',
+          spell1Id: jungleSetup.recommendedSpells.spell1Id,
+          spell2Id: jungleSetup.recommendedSpells.spell2Id,
+          runePage: jungleSetup.runePage,
+        },
+      ],
+      true,
+    );
+    assert.equal(loadouts.ok, true);
+    assert.equal(slots[1]?.spell1 === 11 || slots[1]?.spell2 === 11, true, 'Jungle slot must keep Smite');
+    assert.equal(slots[0]?.spell1 === 11 || slots[0]?.spell2 === 11, false, 'Support slot must not receive Smite');
+    const supportPerks = JSON.parse(String(slots[0]?.perks ?? '{}')) as { perkIds?: number[]; perkStyle?: number };
+    const junglePerks = JSON.parse(String(slots[1]?.perks ?? '{}')) as { perkIds?: number[]; perkStyle?: number };
+    assert.deepEqual(supportPerks.perkIds, supportSetup.runePage.selectedPerkIds);
+    assert.deepEqual(junglePerks.perkIds, jungleSetup.runePage.selectedPerkIds);
+    assert.equal(supportPerks.perkStyle, supportSetup.runePage.primaryStyleId);
+    assert.equal(junglePerks.perkStyle, jungleSetup.runePage.primaryStyleId);
+    assert.notDeepEqual(supportPerks.perkIds, junglePerks.perkIds);
+  } finally {
+    lcu.stop();
+  }
+});
+
+test('Real champ select or live game clears leftover injected mock data', async () => {
+  const patchService = new PatchSyncService();
+  patchService.syncPatch = async () => ({ version: patchService.getPatchVersion(), source: 'fallback' });
+  const lcuConnector = new LcuConnectorService(patchService, { forceConnected: true });
+  lcuConnector.start = () => {};
+  lcuConnector.stop = () => {};
+  const liveMonitor = new LiveClientMonitorService();
+  liveMonitor.start = () => {};
+  liveMonitor.stop = () => {};
+
+  const server = createCopilotServer({
+    patchService,
+    lcuConnector,
+    liveMonitor,
+    aiOrchestrator: new AiOrchestratorService(patchService, { geminiApiKey: '', ollamaUrl: '' }),
+    port: 0,
+  });
+  const port = await server.start(false);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    injectTestScenario(server, 'champ_select_demo');
+    const mockState = server.computeState();
+    assert.equal(mockState.mode, 'CHAMP_SELECT');
+
+    const liveBase = getDemoScenario('top_earlygame').liveData!;
+    liveMonitor.setMockState(null);
+    // Simulate a real live snapshot the same way the poller would, without leaving mock data.
+    (liveMonitor as unknown as { liveData: typeof liveBase; liveConnected: boolean }).liveData = liveBase;
+    (liveMonitor as unknown as { liveConnected: boolean }).liveConnected = true;
+
+    const liveState = server.computeState();
+    assert.equal(liveState.mode, 'IN_GAME');
+    assert.equal(liveState.champSelect, null);
+    assert.equal(liveState.mathSnapshot?.myChampion, liveBase.allPlayers[0]?.championName);
+  } finally {
+    await server.stop();
+  }
 });
