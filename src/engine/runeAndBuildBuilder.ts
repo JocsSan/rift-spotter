@@ -392,22 +392,33 @@ export function getOrderedChampionBuildPlan(
   } else {
     bootsId = 3047;
   }
-  // Override boots reactively against heavy enemy CC/AP or heavy AD (preserving Swiftness vs kite matchups & ADC boots)
-  if (!isSupport && ctx.role !== 'BOTTOM' && !isAp && !keepSwiftness && !matchup?.bootsId) {
+  // Override boots reactively against heavy enemy CC/AP or heavy AD (global 5v5 CC/AP wins over 1v1 Tabi; preserves Swiftness vs kite matchups & ADC boots)
+  if (!isSupport && ctx.role !== 'BOTTOM' && !isAp && !keepSwiftness) {
     if (ctx.enemyHeavyCc || ctx.enemyHeavyAp) bootsId = 3111;
-    else if (ctx.enemyHeavyAd && bootsId !== 3006 && bootsId !== 3009) bootsId = 3047;
-  } else if (isAp && ctx.enemyHeavyCc && !matchup?.bootsId) {
+    else if (ctx.enemyHeavyAd && !matchup?.bootsId && bootsId !== 3006 && bootsId !== 3009) bootsId = 3047;
+  } else if (isAp && ctx.enemyHeavyCc) {
     bootsId = 3111;
   }
 
-  // 3. Ordered Core Route (OP.GG live first, strictly banning support items outside UTILITY & mutually exclusive pairs!)
+  // 3. Ordered Core Route (OP.GG live first, normalizing transformed Tear IDs and excluding 400g components like 3070!)
+  const TEAR_TRANSFORMED_TO_PURCHASABLE: Record<number, number> = {
+    3040: 3003, // Seraph's Embrace -> Archangel's Staff
+    3042: 3004, // Muramana -> Manamune
+    3121: 3119, // Fimbulwinter -> Winter's Approach
+  };
+  const opggWantsEarlyTear =
+    Boolean(opgg?.coreItemIds?.includes(3070)) || Boolean(matchup?.coreItemIds?.includes(3070));
+
   let baseCore: number[];
   if (opgg && opgg.coreItemIds.length > 0) {
     baseCore = [
+      ...(matchup?.coreItemIds ?? []),
       ...opgg.coreItemIds,
       ...opgg.fourthItemIds,
       ...opgg.fifthItemIds,
-    ].filter((id) => isSupport || !SUPPORT_ONLY_IDS.has(id));
+    ]
+      .map((id) => TEAR_TRANSFORMED_TO_PURCHASABLE[id] ?? id)
+      .filter((id) => isSupport || !SUPPORT_ONLY_IDS.has(id));
   } else if (isSupport) {
     if (ENCHANTER_SET.has(key)) {
       baseCore = [3107, 3190, 3222, 4643];
@@ -431,11 +442,16 @@ export function getOrderedChampionBuildPlan(
     baseCore = [3071, 6610, 3053, 6333, 3026];
   }
 
-  const validCoreCandidates = baseCore.filter(
-    (id) =>
-      patchService.isValidItemId(id) &&
-      (id !== SERPENTS_FANG_ID || Boolean(ctx.enemyHasShields) || Boolean(ctx.ownedItemIds?.includes(SERPENTS_FANG_ID))),
-  );
+  const validCoreCandidates = baseCore.filter((id) => {
+    if (!patchService.isValidItemId(id)) return false;
+    const it = patchService.getItemById(id);
+    // Strictly prevent cheap components (e.g. 3070 Tear 400g, 1082 Dark Seal 350g) or boots from occupying main Legendary slots!
+    if (!it || it.isBoots || it.goldTotal < 2000) return false;
+    if (id === SERPENTS_FANG_ID && !ctx.enemyHasShields && !ctx.ownedItemIds?.includes(SERPENTS_FANG_ID)) {
+      return false;
+    }
+    return true;
+  });
   const isCritBuild =
     ctx.role === 'BOTTOM' || validCoreCandidates.slice(0, 3).some((id) => CRIT_ITEM_IDS.has(id));
 
@@ -454,8 +470,11 @@ export function getOrderedChampionBuildPlan(
     }
   }
 
-  // 4. Cheap Early-Back Components (300g - 1300g) derived from 1st core item recipe + tier-1 boots + cheap anti-heal
+  // 4. Cheap Early-Back Components (300g - 1300g) derived from 1st core item recipe + tier-1 boots + early Tear + cheap anti-heal
   const cheapSet = new Set<number>([1001]);
+  if (opggWantsEarlyTear && patchService.isValidItemId(3070)) {
+    cheapSet.add(3070);
+  }
   const firstCore = coreRouteIds[0] ? patchService.getItemById(coreRouteIds[0]) : undefined;
   for (const subIdStr of firstCore?.from ?? []) {
     const subId = Number.parseInt(subIdStr, 10);
@@ -553,12 +572,14 @@ export function getOrderedChampionBuildPlan(
 
   // 7. Potions & Optionals (early components + reactive components + alternate boots + Dark Seal + Elixirs)
   const optionalSet = new Set<number>(cheapBackComponentIds);
+  const isTankSupport = isSupport && (isPureTank || ENGAGE_TANK_SET.has(key));
+  const isAdSupport = isSupport && AD_SUPPORT_BLOODSONG_SET.has(key) && !isTankSupport;
   const reactiveCompCandidates = isAp
     ? [3916, 1082, 3111, 3158, 3020]
-    : isPureTank
+    : isPureTank || isTankSupport
       ? [3076, 3047, 3111, 3158]
       : isSupport
-        ? [3916, 3076, 3111, 3158, 3047]
+        ? [isAdSupport ? 3123 : 3916, 3111, 3158, 3047]
         : [3123, 3155, 3140, 3047, 3111, 3006];
   for (const id of reactiveCompCandidates) {
     if (id === bootsId) continue;
@@ -681,6 +702,16 @@ export function buildChampionRuneAndItemSetup(
     if (ctx.enemyHeavyCc && adaptedPerks[8] !== 5013) {
       adaptedPerks[8] = 5013;
       adaptNotes.push('+Tenacidad vs CC');
+    }
+    if (
+      (ctx.enemyTankCount ?? 0) >= 2 &&
+      (ctx.opggMatchup.runePage.primaryStyleId === 8000 || ctx.opggMatchup.runePage.subStyleId === 8000)
+    ) {
+      const coupIdx = adaptedPerks.indexOf(8014);
+      if (coupIdx >= 0 && coupIdx < 6) {
+        adaptedPerks[coupIdx] = 8017;
+        adaptNotes.push('+Derribado vs Tanques');
+      }
     }
     archetypeLabel = `OP.GG vs ${ctx.opponentChampion ?? 'Matchup'}${adaptNotes.length > 0 ? ` (${adaptNotes.join(' · ')})` : ''}`;
     decisionNotes.push(`Runas base cargadas del duelo directo OP.GG vs ${ctx.opponentChampion ?? 'rival'}.`);

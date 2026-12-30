@@ -838,11 +838,19 @@ export function computeBuildRoute(
   const nonTrinketItems = getOwnedBuildItems(me, patchService);
   const mainSlotItems = getMainInventoryItems(me, patchService);
   const ownedIds = new Set(nonTrinketItems.map((i) => i.itemID));
+  // Normalize transformed Tear items (3040 Seraph's -> 3003 Archangel's, 3042 Muramana -> 3004 Manamune, 3121 Fimbulwinter -> 3119 Winter's Approach)
+  const TEAR_TRANSFORMED_TO_BASE: Record<number, number> = { 3040: 3003, 3042: 3004, 3121: 3119 };
+  for (const [stackedIdStr, baseId] of Object.entries(TEAR_TRANSFORMED_TO_BASE)) {
+    if (ownedIds.has(Number(stackedIdStr))) {
+      ownedIds.add(baseId);
+    }
+  }
   const ownedCompletedIds = nonTrinketItems
-    .map((i) => i.itemID)
+    .map((i) => TEAR_TRANSFORMED_TO_BASE[i.itemID] ?? i.itemID)
     .filter((id) => {
+      if (TRANSFORMED_FULL_ITEM_IDS.has(id)) return true;
       const p = patchService.getItemById(id);
-      return Boolean(p && !p.isBoots && p.goldTotal >= 2100);
+      return Boolean(p && !p.isBoots && p.goldTotal >= 2000);
     });
   const ownedBootsItem = nonTrinketItems.find((i) => {
     const p = patchService.getItemById(i.itemID);
@@ -928,14 +936,18 @@ export function computeBuildRoute(
     [...ownedCompletedIds, ...steeredFromComponents, ...plan.coreRouteIds, ...plan.situationalIds],
     ownedIds,
     patchService,
-  ).filter(
-    (id) =>
-      !SUPPORT_STARTER_IDS.has(id) &&
-      (isSupport || !SUPPORT_ONLY_IDS.has(id)) &&
-      patchService.isValidItemId(id) &&
-      // Filter out niche Anti-Shield (Serpent's Fang) unless enemy actually has meaningful shields or player already owns it
-      (id !== SERPENTS_FANG_ID || Boolean(threatAnalysis.needsAntiShield) || ownedIds.has(SERPENTS_FANG_ID)),
-  );
+  ).filter((id) => {
+    if (SUPPORT_STARTER_IDS.has(id)) return false;
+    if (!isSupport && SUPPORT_ONLY_IDS.has(id)) return false;
+    if (!patchService.isValidItemId(id)) return false;
+    const item = patchService.getItemById(id);
+    // Never let cheap components (e.g. 3070 Tear 400g) enter main Legendary core slots!
+    if (!item || item.isBoots || item.goldTotal < 2000) return false;
+    if (id === SERPENTS_FANG_ID && !threatAnalysis.needsAntiShield && !ownedIds.has(SERPENTS_FANG_ID)) {
+      return false;
+    }
+    return true;
+  });
 
   const compReasonById = new Map<number, string>();
 
@@ -1023,13 +1035,20 @@ export function computeBuildRoute(
 
   // Truly dynamic threat-reactive adaptation on the actual visible core slots
   const topFive = () => plannedCorePool.slice(0, targetCoreCount);
+const AD_SUPPORT_CHAMP_KEYS = new Set([
+  'pyke', 'senna', 'pantheon', 'ashe', 'poppy', 'camille', 'kalista', 'caitlyn', 'missfortune',
+]);
+
   if (threatAnalysis.needsAntiHeal && !topFive().some((id) => patchService.getItemById(id)?.isAntiHeal)) {
     let antiHealId: number;
     let tag = '🩸 ANTI-CURA';
     let allowFamilySwap = false;
-    if (isSupport || isTank) {
+    const champKey = normKey(me.championName);
+    const isApOrEnchanterSupport = isSupport && !isTank && !AD_SUPPORT_CHAMP_KEYS.has(champKey);
+    if (isTank) {
       antiHealId = 3075;
-    } else if (isAp) {
+    } else if (isAp || isApOrEnchanterSupport) {
+      // AP Mages + Enchanter/AP Supports (Seraphine, Lulu, Soraka, Nami, Lux, Brand, Zyra, Karma, Milio...) -> Morellonomicon!
       antiHealId = 3165;
     } else if (isCritBuild && !hasMutualExclusivityConflict(3033, ownedIds, patchService)) {
       // Crit users (including Gangplank TOP, Yasuo/Yone MID, ADCs): swap Lord Dominik -> Mortal Reminder in-place!
@@ -1368,6 +1387,16 @@ export function computeCandidateItems(
   for (const i of nonTrinket) {
     ownedCounts.set(i.itemID, (ownedCounts.get(i.itemID) ?? 0) + Math.max(1, i.count));
   }
+  // Normalize transformed Tear items so owning Seraph's (3040) / Muramana (3042) / Fimbulwinter (3121) satisfies base item & Tear!
+  const TEAR_TRANSFORMED_TO_BASE_CAND: Record<number, number> = { 3040: 3003, 3042: 3004, 3121: 3119 };
+  for (const [stackedStr, baseId] of Object.entries(TEAR_TRANSFORMED_TO_BASE_CAND)) {
+    const stackedId = Number(stackedStr);
+    if (ownedIds.has(stackedId)) {
+      ownedIds.add(baseId);
+      ownedCounts.set(baseId, Math.max(1, ownedCounts.get(baseId) ?? 0));
+    }
+  }
+  const ownsAnyTearOrEvolution = [3070, 3003, 3040, 3004, 3042, 3119, 3121].some((id) => ownedIds.has(id));
 
   const isSupport = myRole === 'UTILITY';
   const isApUser = myTags.damageProfile === 'AP';
@@ -1417,6 +1446,11 @@ export function computeCandidateItems(
   ) => {
     if (addedIds.has(itemId)) return;
     if (!opts?.allowDuplicateCheckBypass && ownedIds.has(itemId)) return;
+    // Never suggest buying Tear of the Goddess (3070) again if player already holds 3070, or already upgraded/stacked Tear (unless specifically building a 2nd unowned Tear legendary)
+    if (itemId === 3070) {
+      if (ownedIds.has(3070)) return;
+      if (ownsAnyTearOrEvolution && !opts?.buildsIntoName) return;
+    }
     if (!isSupport && SUPPORT_ONLY_IDS.has(itemId)) return;
     if (!patchService.isValidItemId(itemId)) return;
     // Strictly enforce LoL shop mutual exclusivity (e.g., never suggest LDR/Mortal/Last Whisper if Black Cleaver owned, or Maw if Sterak owned!)
@@ -1507,7 +1541,9 @@ export function computeCandidateItems(
 
   // 2. Urgent Cheap 800g Anti-Heal Component if enemy healing is out of control
   if (threatAnalysis.needsAntiHeal && !hasAntiHeal && liveData.gameData.gameTime >= 120) {
-    const cheapAntiHealId = isApUser ? 3916 : isTankUser || isSupport ? 3076 : 3123;
+    const isAdSup = isSupport && new Set(['pyke', 'senna', 'pantheon', 'ashe', 'poppy', 'camille']).has(normKey(me.championName));
+    const isApOrEnchanterSupport = isSupport && !isTankUser && !isAdSup;
+    const cheapAntiHealId = isApUser || isApOrEnchanterSupport ? 3916 : isTankUser ? 3076 : 3123;
     pushCandidate(cheapAntiHealId, 'Cortacuras Urgente (800g)', 96, { isComponent: true });
   }
 
@@ -3765,7 +3801,7 @@ export function computeDynamicTacticalEvents(params: {
             ? 'Cambia a pasivo, protege vida.'
             : 'Ventaja tuya, juega agresivo.',
         reason: tacticalPlan.playstyleStance?.reason || `Transición ${prevStanceVal} → ${stanceMode}.`,
-        cooldownSec: 45,
+        cooldownSec: 90,
       });
     }
     (tracker as unknown as Record<string, string | undefined>)[lastStanceKey] = stanceMode;

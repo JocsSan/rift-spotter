@@ -2799,6 +2799,130 @@ test('computeDynamicTacticalEvents detects Fog-of-War jungler CS jump, overexten
   assert.equal(events2.length, 0, 'Repeated tick inside cooldown must emit zero duplicate Rally voice events');
 });
 
+test('Seraphine Support never gets Tear (3070) as a Late Core slot or re-buy prompt, and Enchanter/AP Supports get Morello (3165) instead of Thornmail (3075)', () => {
+  const mk = (itemID: number, displayName: string, slot: number, price: number) => ({
+    itemID,
+    count: 1,
+    displayName,
+    slot,
+    price,
+    canUse: false,
+    consumable: false,
+    rawDescription: '',
+    rawDisplayName: displayName,
+  });
+
+  const seraLive: LiveGameData = {
+    activePlayer: {
+      championStats: {
+        attackDamage: 65,
+        abilityPower: 180,
+        armor: 55,
+        magicResist: 40,
+        attackSpeed: 0.7,
+        moveSpeed: 380,
+        currentHealth: 1300,
+        maxHealth: 1400,
+        resourceValue: 900,
+        resourceMax: 1100,
+      },
+      currentGold: 4500,
+      level: 11,
+      riotIdGameName: 'SeraTester',
+      summonerName: 'SeraTester',
+      abilities: { Q: { abilityLevel: 5 }, W: { abilityLevel: 3 }, E: { abilityLevel: 1 }, R: { abilityLevel: 2 } },
+    },
+    allPlayers: [
+      {
+        championName: 'Seraphine',
+        isBot: false,
+        rawChampionName: 'Seraphine',
+        skinID: 0,
+        isDead: false,
+        items: [
+          mk(3870, 'Dream Maker', 0, 400),
+          mk(3158, 'Ionian Boots', 1, 900),
+          mk(3107, 'Redemption', 2, 2300),
+          mk(3040, 'Seraphs Embrace', 3, 2900),
+        ],
+        level: 11,
+        position: 'UTILITY',
+        respawnTimer: 0,
+        scores: { assists: 14, creepScore: 28, deaths: 1, kills: 3, wardScore: 34 },
+        summonerName: 'SeraTester',
+        riotIdGameName: 'SeraTester',
+        team: 'ORDER',
+      },
+      {
+        championName: 'Warwick',
+        isBot: false,
+        rawChampionName: 'Warwick',
+        skinID: 0,
+        isDead: false,
+        items: [mk(3153, 'BotRK', 0, 3200)],
+        level: 12,
+        position: 'JUNGLE',
+        respawnTimer: 0,
+        scores: { assists: 2, creepScore: 140, deaths: 2, kills: 6, wardScore: 8 },
+        summonerName: 'EnemyWW',
+        team: 'CHAOS',
+      },
+    ],
+    events: { Events: [] },
+    gameData: { gameMode: 'CLASSIC', gameTime: 1088, mapName: 'Map11', mapNumber: 11 },
+  };
+
+  // Real OP.GG shape where 3070 (Tear 400g) & 3040 (stacked Seraph's) appear in coreItemIds
+  const seraOpgg: OpggChampionBuild = {
+    championName: 'Seraphine',
+    role: 'UTILITY',
+    source: 'opgg',
+    fetchedAt: new Date().toISOString(),
+    starterIds: [2003, 2003],
+    bootsId: 3158,
+    coreItemIds: [3070, 3040, 3107, 3190],
+    fourthItemIds: [3222, 3116],
+    fifthItemIds: [3116, 3157],
+    runePage: null,
+    skillOrder: [],
+    summonerSpellIds: [4, 7],
+    weakCounters: [],
+  };
+
+  const threatHighHeal = {
+    ...computeThreatAnalysis(seraLive, patchService),
+    needsAntiHeal: true,
+    antiHealReason: 'Alta curación en Warwick.',
+  };
+
+  const seraRoute = computeBuildRoute(seraLive, patchService, 'UTILITY', threatHighHeal, seraOpgg);
+  const routeIds = seraRoute.map((s) => s.itemId);
+
+  assert.equal(routeIds.includes(3070), false, 'Tear (3070, 400g) must NEVER occupy a main Legendary slot in buildRoute');
+  assert.equal(routeIds.includes(3075), false, 'Seraphine Support must NEVER receive Thornmail (3075)');
+  assert.equal(routeIds.includes(3165), true, 'Seraphine Support vs high healing must receive Morellonomicon (3165)');
+
+  const candidates = computeCandidateItems(seraLive, patchService, 'UTILITY', threatHighHeal, seraRoute, seraOpgg);
+  const candIds = candidates.map((c) => c.itemId);
+  assert.equal(candIds.includes(3070), false, 'Compra ahora must NEVER ask to re-buy Tear (3070) after owning/stacking Seraphs (3040)');
+  assert.equal(candIds.includes(3076), false, 'Seraphine Support must NEVER receive Bramble Vest (3076)');
+  assert.equal(candIds.includes(3916), true, 'Seraphine Support urgent 800g anti-heal must be Oblivion Orb (3916)');
+
+  // Also verify pureILITY Enchanter (Lulu) gets Morello (3165) & Oblivion Orb (3916), while Tank Support (Leona) gets Thornmail (3075)
+  const luluLive: LiveGameData = JSON.parse(JSON.stringify(seraLive)) as LiveGameData;
+  luluLive.allPlayers[0].championName = 'Lulu';
+  luluLive.allPlayers[0].items = [mk(3870, 'Dream Maker', 0, 400), mk(3158, 'Ionian', 1, 900)];
+  const luluRoute = computeBuildRoute(luluLive, patchService, 'UTILITY', threatHighHeal, null);
+  assert.equal(luluRoute.some((s) => s.itemId === 3075), false, 'Lulu Support must NOT get Thornmail (3075)');
+  assert.equal(luluRoute.some((s) => s.itemId === 3165), true, 'Lulu Support vs healing must get Morellonomicon (3165)');
+
+  const leonaLive: LiveGameData = JSON.parse(JSON.stringify(seraLive)) as LiveGameData;
+  leonaLive.allPlayers[0].championName = 'Leona';
+  leonaLive.allPlayers[0].items = [mk(3869, 'Celestial', 0, 400), mk(3111, 'Mercs', 1, 1250)];
+  const leonaRoute = computeBuildRoute(leonaLive, patchService, 'UTILITY', threatHighHeal, null);
+  assert.equal(leonaRoute.some((s) => s.itemId === 3075), true, 'Tank Support Leona SHOULD get Thornmail (3075) vs healing');
+});
+
 
 
 
