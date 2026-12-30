@@ -517,7 +517,7 @@ function clearInGameOrders(cancelIfSpeaking = false) {
 }
 
 function reconcilePersistentOrders(state) {
-  const isInGame = state.mode === 'IN_GAME' || state.mode === 'DEMO_IN_GAME';
+  const isInGame = state.mode === 'IN_GAME';
   const snapshot = state.mathSnapshot;
   if (!isInGame || !snapshot) {
     clearInGameOrders(true);
@@ -1314,8 +1314,7 @@ function renderAdvice(advice, shouldSpeak = false) {
     return;
   }
 
-  const isChampSelect =
-    currentState && (currentState.mode === 'CHAMP_SELECT' || currentState.mode === 'DEMO_CHAMP_SELECT');
+  const isChampSelect = currentState && currentState.mode === 'CHAMP_SELECT';
   const hasLockedOrHovered =
     isChampSelect &&
     currentState?.champSelect?.localChampionId > 0 &&
@@ -2053,24 +2052,30 @@ function renderLobbyScoutingCard(m) {
   `;
 }
 
+function applyAppVersion(version) {
+  const label = version ? `v${version}` : '';
+  document.querySelectorAll('[data-app-version]').forEach((node) => {
+    node.textContent = label;
+  });
+}
+
 function renderState(state) {
   currentState = state;
+  applyAppVersion(state.appVersion);
   updateRoleOverrideUi(state.manualRoleOverride || 'AUTO');
   const statusParts = [
     `Parche ${state.patchVersion}`,
     state.summonerName || null,
-    state.demoScenario
-      ? `DEMO: ${state.demoScenario}`
-      : state.liveConnected
-        ? '🟢 PARTIDA EN VIVO'
-        : state.lcuConnected
-          ? '🟢 LOL CONECTADO'
-          : 'ESPERANDO LOL',
+    state.liveConnected
+      ? '🟢 PARTIDA EN VIVO'
+      : state.lcuConnected
+        ? '🟢 LOL CONECTADO'
+        : 'ESPERANDO LOL',
   ].filter(Boolean);
   el('connStatus').textContent = statusParts.join(' · ');
 
-  const isChampSelect = state.mode === 'CHAMP_SELECT' || state.mode === 'DEMO_CHAMP_SELECT';
-  const isInGame = state.mode === 'IN_GAME' || state.mode === 'DEMO_IN_GAME';
+  const isChampSelect = state.mode === 'CHAMP_SELECT';
+  const isInGame = state.mode === 'IN_GAME';
   if (state.mode === 'IN_GAME') wasInLiveGame = true;
   if (!isChampSelect && !isInGame && wasInLiveGame) {
     wasInLiveGame = false;
@@ -2124,8 +2129,17 @@ function renderState(state) {
   if (isChampSelect && state.champSelect) {
     const cs = state.champSelect;
     const rec = state.draftRecommendation;
-    el('csPhaseLabel').textContent = state.mode === 'DEMO_CHAMP_SELECT' ? 'DEMO' : 'EN VIVO';
-    const roleTag = cs.localAssignedPosition === 'UNKNOWN' ? 'AUTO' : cs.localAssignedPosition;
+    el('csPhaseLabel').textContent =
+      state.champSelect?.timerPhase === 'SWIFTPLAY' || state.champSelect?.gameMode === 'SWIFTPLAY'
+        ? 'MODO RÁPIDO'
+        : 'EN VIVO';
+    const swiftSlots = (cs.swiftplaySlots || []).filter((s) => s.assignedPosition && s.assignedPosition !== 'UNKNOWN');
+    const roleTag =
+      swiftSlots.length > 1
+        ? swiftSlots.map((s) => s.assignedPosition).join(' + ')
+        : cs.localAssignedPosition === 'UNKNOWN'
+          ? 'AUTO'
+          : cs.localAssignedPosition;
     const manualSuffix = state.manualRoleOverride && state.manualRoleOverride !== 'AUTO' ? ' (Manual)' : '';
     el('csRoleLabel').textContent = `ROL: ${roleTag}${manualSuffix}`;
 
@@ -2185,7 +2199,11 @@ function renderState(state) {
       bannerTxt.innerHTML = '⏸️ Auto-carga pausada. Pulsa <strong>↻</strong> si deseas cargarla manual.';
     } else if (hasChamp) {
       banner.className = 'auto-banner';
-      bannerTxt.innerHTML = `⏳ Cargando Runas, Ruta de Tienda${spellsOn ? ' y Hechizos' : ''} para <strong>${cs.localChampionName}</strong>...`;
+      const slotLabel =
+        swiftSlots.length > 1
+          ? swiftSlots.map((s) => `${s.championName} (${s.assignedPosition})`).join(' + ')
+          : cs.localChampionName;
+      bannerTxt.innerHTML = `⏳ Cargando Runas, Ruta de Tienda${spellsOn ? ' y Hechizos' : ''} para <strong>${slotLabel}</strong>...`;
     } else {
       banner.className = 'auto-banner';
       bannerTxt.innerHTML = `⚡ <strong>Cero clics:</strong> al elegir campeón carga Runas, Ruta de Tienda${
@@ -2560,7 +2578,7 @@ function renderMatchupAndMinimap(m) {
 
 async function triggerAdviceNow() {
   if (!currentState) return;
-  const isCs = currentState.mode === 'CHAMP_SELECT' || currentState.mode === 'DEMO_CHAMP_SELECT';
+  const isCs = currentState.mode === 'CHAMP_SELECT';
   const type = isCs ? 'draft' : 'autopilot';
   el('refreshAdviceBtn').textContent = '⏳...';
   try {
@@ -2702,21 +2720,6 @@ el('manualSyncSetupBtn').addEventListener('click', async () => {
   }
 });
 
-document.querySelectorAll('[data-demo]').forEach((btn) => {
-  btn.addEventListener('click', async () => {
-    const scenario = btn.getAttribute('data-demo');
-    clearInGameOrders(true);
-    dismissedOrderSigs.clear();
-    trackedOrderChampion = '';
-    const res = await fetch(`/api/demo/${scenario}`, { method: 'POST' });
-    const data = await res.json();
-    if (data.state) {
-      renderState(data.state);
-      if (scenario !== 'off') void triggerAdviceNow();
-    }
-  });
-});
-
 function connectWebSocket() {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${window.location.host}`);
@@ -2752,30 +2755,19 @@ function connectWebSocket() {
   };
 }
 
-/** Cambia de fase: en partida real no se puede forzar; en modo demo/normal se simula la fase. */
-async function goPhase(target) {
-  const isLiveReal =
-    currentState && !currentState.demoScenario && (currentState.mode === 'IN_GAME' || currentState.mode === 'CHAMP_SELECT');
+/** Cambia de fase. En selección o partida real no se fuerza ninguna vista. */
+function goPhase(target) {
+  const isLiveReal = currentState && (currentState.mode === 'IN_GAME' || currentState.mode === 'CHAMP_SELECT');
   if (isLiveReal) return;
+
   if (target === 'home' || target === 'post_game') {
     idleSubView = target;
-    if (currentState?.demoScenario) {
-      try {
-        await fetch('/api/demo/off', { method: 'POST' });
-      } catch {
-        // ignore network error
-      }
-      return;
-    }
     if (currentState) renderState(currentState);
     return;
   }
-  const scenario = target === 'champ_select' ? 'champ_select_demo' : target === 'in_game' ? 'jungle_midgame' : 'off';
-  try {
-    await fetch(`/api/demo/${scenario}`, { method: 'POST' });
-  } catch {
-    // ignore network error
-  }
+
+  idleSubView = 'home';
+  if (currentState) renderState(currentState);
 }
 
 document.querySelectorAll('[data-phase-tab]').forEach((btn) => {
@@ -2785,10 +2777,94 @@ document.querySelectorAll('[data-phase-tab]').forEach((btn) => {
 el('homeGoPostBtn')?.addEventListener('click', () => goPhase('post_game'));
 
 // Post-partida → "Preparar otra partida" lleva a Selección, igual que en Magic Patterns.
-el('prepMatchBtn')?.addEventListener('click', () => goPhase('champ_select'));
+el('prepMatchBtn')?.addEventListener('click', () => goPhase('home'));
 
 // Selección → botón inferior aplica runas y build (mismo flujo que el botón de forzar).
 el('selectApplyBtn')?.addEventListener('click', () => el('manualSyncSetupBtn')?.click());
+
+function selectedAiMode() {
+  return document.querySelector('input[name="aiMode"]:checked')?.value || 'ollama';
+}
+
+function syncAiSettingsFields() {
+  const mode = selectedAiMode();
+  el('aiGeminiFields')?.classList.toggle('hidden', mode !== 'gemini');
+  el('aiOllamaFields')?.classList.toggle('hidden', mode !== 'ollama');
+}
+
+function openSettingsMenu() {
+  const overlay = el('settingsOverlay');
+  if (!overlay) return;
+  overlay.hidden = false;
+  overlay.classList.remove('hidden');
+  void loadAiSettings();
+}
+
+function closeSettingsMenu() {
+  const overlay = el('settingsOverlay');
+  if (!overlay) return;
+  overlay.hidden = true;
+  overlay.classList.add('hidden');
+}
+
+async function loadAiSettings() {
+  try {
+    const res = await fetch('/api/settings/ai');
+    if (!res.ok) return;
+    const settings = await res.json();
+    const radio = document.querySelector(`input[name="aiMode"][value="${settings.mode}"]`);
+    if (radio) radio.checked = true;
+    if (el('ollamaUrlInput')) el('ollamaUrlInput').value = settings.ollamaUrl || 'http://127.0.0.1:11434';
+    if (el('ollamaModelInput')) el('ollamaModelInput').value = settings.ollamaLiveModel || 'qwen2.5:3b';
+    if (el('geminiKeyHint')) {
+      el('geminiKeyHint').textContent = settings.geminiConfigured
+        ? `Clave guardada: ${settings.geminiKeyHint}. Deja el campo vacío para conservarla.`
+        : 'Consigue una clave gratis en Google AI Studio.';
+    }
+    syncAiSettingsFields();
+  } catch {
+    // keep defaults if the panel is offline
+  }
+}
+
+async function saveAiSettings(clearGeminiKey = false) {
+  const statusEl = el('aiSettingsStatus');
+  if (statusEl) statusEl.textContent = 'Guardando...';
+  try {
+    const res = await fetch('/api/settings/ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: selectedAiMode(),
+        geminiApiKey: el('geminiApiKeyInput')?.value || '',
+        clearGeminiKey,
+        ollamaUrl: el('ollamaUrlInput')?.value || '',
+        ollamaLiveModel: el('ollamaModelInput')?.value || '',
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'No se pudo guardar');
+    if (el('geminiApiKeyInput')) el('geminiApiKeyInput').value = '';
+    await loadAiSettings();
+    if (statusEl) statusEl.textContent = 'Motor actualizado.';
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err instanceof Error ? err.message : 'No se pudo guardar';
+  }
+}
+
+document.querySelectorAll('input[name="aiMode"]').forEach((input) => {
+  input.addEventListener('change', syncAiSettingsFields);
+});
+document.querySelectorAll('[data-open-settings]').forEach((btn) => {
+  btn.addEventListener('click', openSettingsMenu);
+});
+el('closeSettingsBtn')?.addEventListener('click', closeSettingsMenu);
+el('settingsBackdrop')?.addEventListener('click', closeSettingsMenu);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeSettingsMenu();
+});
+el('saveAiSettingsBtn')?.addEventListener('click', () => saveAiSettings(false));
+el('clearGeminiKeyBtn')?.addEventListener('click', () => saveAiSettings(true));
 
 fetch('/api/status')
   .then((r) => r.json())
@@ -2796,4 +2872,5 @@ fetch('/api/status')
   .catch(() => {});
 
 void loadHomeDashboard();
+void loadAiSettings();
 connectWebSocket();

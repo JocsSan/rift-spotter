@@ -1,7 +1,64 @@
 import { EventEmitter } from 'node:events';
 import { config } from '../config.js';
-import type { BaseTriggerEvent, JungleDirection, LiveGameData, LiveTrackerContext, Role, RoleOverride, SkillKey } from '../types/lol.js';
+import type { BaseTriggerEvent, JungleDirection, LiveGameData, LivePlayer, LiveTrackerContext, Role, RoleOverride, SkillKey } from '../types/lol.js';
 import { localHttpsRequest } from '../utils/localHttps.js';
+
+function normalizeLivePlayer(player: LivePlayer): LivePlayer {
+  return {
+    ...player,
+    items: Array.isArray(player.items) ? player.items : [],
+    scores: {
+      assists: player.scores?.assists ?? 0,
+      creepScore: player.scores?.creepScore ?? 0,
+      deaths: player.scores?.deaths ?? 0,
+      kills: player.scores?.kills ?? 0,
+      wardScore: player.scores?.wardScore ?? 0,
+    },
+    championName: player.championName || player.rawChampionName || 'Unknown',
+    summonerName: player.summonerName || player.riotIdGameName || '',
+    team: player.team === 'CHAOS' ? 'CHAOS' : 'ORDER',
+    level: player.level ?? 1,
+    position: player.position ?? '',
+    isBot: Boolean(player.isBot),
+    isDead: Boolean(player.isDead),
+    respawnTimer: player.respawnTimer ?? 0,
+    skinID: player.skinID ?? 0,
+  };
+}
+
+export function normalizeLiveGameData(raw: LiveGameData | null | undefined): LiveGameData | null {
+  if (!raw?.activePlayer || !Array.isArray(raw.allPlayers) || raw.allPlayers.length === 0) return null;
+  const stats = raw.activePlayer.championStats ?? ({} as LiveGameData['activePlayer']['championStats']);
+  return {
+    ...raw,
+    activePlayer: {
+      ...raw.activePlayer,
+      championStats: {
+        abilityPower: stats.abilityPower ?? 0,
+        armor: stats.armor ?? 0,
+        attackDamage: stats.attackDamage ?? 0,
+        attackSpeed: stats.attackSpeed ?? 0,
+        currentHealth: stats.currentHealth ?? 0,
+        magicResist: stats.magicResist ?? 0,
+        maxHealth: stats.maxHealth ?? 1,
+        moveSpeed: stats.moveSpeed ?? 0,
+        resourceMax: stats.resourceMax ?? 0,
+        resourceValue: stats.resourceValue ?? 0,
+      },
+      currentGold: raw.activePlayer.currentGold ?? 0,
+      level: raw.activePlayer.level ?? 1,
+      summonerName: raw.activePlayer.summonerName || raw.activePlayer.riotIdGameName || '',
+    },
+    allPlayers: raw.allPlayers.map((player) => normalizeLivePlayer(player)),
+    events: { Events: Array.isArray(raw.events?.Events) ? raw.events.Events : [] },
+    gameData: {
+      gameMode: raw.gameData?.gameMode || 'CLASSIC',
+      gameTime: raw.gameData?.gameTime ?? 0,
+      mapName: raw.gameData?.mapName || 'Map11',
+      mapNumber: raw.gameData?.mapNumber ?? 11,
+    },
+  };
+}
 
 export class LiveClientMonitorService extends EventEmitter {
   private timer: NodeJS.Timeout | null = null;
@@ -51,7 +108,15 @@ export class LiveClientMonitorService extends EventEmitter {
   }
 
   getCurrentData(): LiveGameData | null {
-    return this.mockData ?? this.liveData;
+    return this.liveData ?? this.mockData;
+  }
+
+  getLiveData(): LiveGameData | null {
+    return this.liveData;
+  }
+
+  hasMockData(): boolean {
+    return this.mockData !== null;
   }
 
   getSpentSkillHistory(): SkillKey[] {
@@ -255,12 +320,16 @@ export class LiveClientMonitorService extends EventEmitter {
     this.pollingInFlight = true;
 
     try {
-      const data = await localHttpsRequest<LiveGameData>({
+      const raw = await localHttpsRequest<LiveGameData>({
         port: 2999,
         path: '/liveclientdata/allgamedata',
         method: 'GET',
         timeoutMs: 1200,
       });
+      const data = normalizeLiveGameData(raw);
+      if (!data) {
+        throw new Error('Live Client Data incompleta.');
+      }
 
       const wasConnected = this.liveConnected;
       this.liveConnected = true;
@@ -272,12 +341,14 @@ export class LiveClientMonitorService extends EventEmitter {
         this.emit('connected');
       }
 
-      if (!this.mockData) {
+      try {
         this.trackLiveProgress(data);
         this.trackSkillHistory(data);
         this.evaluateBaseOrDeathTrigger(data);
-        this.emit('dataUpdate', data);
+      } catch {
+        // Keep the live snapshot even if a tracker tick fails (Swiftplay payloads can be atypical).
       }
+      this.emit('dataUpdate', data);
     } catch {
       if (this.liveConnected) {
         this.liveConnected = false;
@@ -302,7 +373,8 @@ export class LiveClientMonitorService extends EventEmitter {
     );
 
     const isDead = me?.isDead ?? false;
-    const stats = data.activePlayer.championStats;
+    const stats = data.activePlayer?.championStats;
+    if (!stats) return null;
     const maxHealth = Math.max(1, stats.maxHealth);
     const currentHealth = stats.currentHealth;
     const currentGold = data.activePlayer.currentGold;

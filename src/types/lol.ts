@@ -60,6 +60,15 @@ export interface LcuTeamSlot {
   isLocalPlayer: boolean;
 }
 
+export interface SwiftplayLoadoutSlot {
+  slotIndex: number;
+  championId: number;
+  championName: string;
+  assignedPosition: Role;
+  spell1Id: number;
+  spell2Id: number;
+}
+
 export interface LcuChampSelectState {
   active: boolean;
   phase: string;
@@ -75,6 +84,9 @@ export interface LcuChampSelectState {
     theirTeamBans: number[];
   };
   timerPhase: string;
+  gameMode?: string;
+  queueId?: number;
+  swiftplaySlots?: SwiftplayLoadoutSlot[];
 }
 
 export interface LcuRunePagePayload {
@@ -612,7 +624,7 @@ export interface DraftRecommendation {
   };
 }
 
-export type AppMode = 'IDLE' | 'CHAMP_SELECT' | 'IN_GAME' | 'DEMO_CHAMP_SELECT' | 'DEMO_IN_GAME';
+export type AppMode = 'IDLE' | 'CHAMP_SELECT' | 'IN_GAME';
 
 export interface BaseTriggerEvent {
   reason: 'DEATH' | 'FOUNTAIN_RECALL';
@@ -631,12 +643,12 @@ export interface AutoSetupStatus {
 
 export interface AppStatePayload {
   mode: AppMode;
+  appVersion: string;
   patchVersion: string;
   summonerName?: string;
   lcuConnected: boolean;
   lcuPhase: string;
   liveConnected: boolean;
-  demoScenario: string | null;
   autoApplySetup: boolean;
   autoApplySpells: boolean;
   allowManualLcuHover?: boolean;
@@ -647,8 +659,10 @@ export interface AppStatePayload {
   mathSnapshot: GameMathSnapshot | null;
   lastAdvice: CopilotAdviceResponse | null;
   aiProviders: {
+    mode: 'gemini' | 'ollama' | 'math';
     geminiConfigured: boolean;
     ollamaUrl: string;
+    ollamaLiveModel: string;
     riotApiConfigured: boolean;
   };
 }

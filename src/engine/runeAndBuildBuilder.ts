@@ -15,6 +15,27 @@ export interface ChampSetupContext {
   enemyHasShields?: boolean;
   opggBuild?: OpggChampionBuild | null;
   ownedItemIds?: number[];
+  gameMode?: string;
+}
+
+const GUARDIAN_STARTER_IDS = {
+  HORN: 2051,
+  ORB: 3112,
+  BLADE: 3177,
+  HAMMER: 3184,
+} as const;
+
+function isSwiftplayMode(gameMode?: string): boolean {
+  return (gameMode ?? '').toUpperCase() === 'SWIFTPLAY';
+}
+
+function remapSwiftplayStarter(starterId: number, ctx: ChampSetupContext, isAp: boolean, isPureTank: boolean): number {
+  if (!isSwiftplayMode(ctx.gameMode)) return starterId;
+  if (starterId === 1056 || isAp) return GUARDIAN_STARTER_IDS.ORB;
+  if (starterId === 1054 || isPureTank) return GUARDIAN_STARTER_IDS.HORN;
+  if (starterId === 1055 && (ctx.role === 'BOTTOM' || ctx.role === 'MIDDLE')) return GUARDIAN_STARTER_IDS.HAMMER;
+  if (starterId === 1055) return GUARDIAN_STARTER_IDS.BLADE;
+  return starterId;
 }
 
 export interface OrderedChampionBuildPlan {
@@ -290,6 +311,13 @@ export function getOrderedChampionBuildPlan(
     }
   }
 
+  if (isSwiftplayMode(ctx.gameMode) && !isJungle && !isSupport) {
+    starterIds = starterIds.map((id, idx) => (idx === 0 ? remapSwiftplayStarter(id, ctx, isAp, isPureTank) : id));
+    if (starterIds[0] === 1054 || starterIds[0] === 1055 || starterIds[0] === 1056) {
+      starterIds[0] = remapSwiftplayStarter(starterIds[0], ctx, isAp, isPureTank);
+    }
+  }
+
   // 2. Boots (threat-adaptive overrides even over OP.GG default boots!)
   let bootsId = 3047;
   if (opgg?.bootsId && patchService.isValidItemId(opgg.bootsId)) {
@@ -537,7 +565,11 @@ export function buildChampionRuneAndItemSetup(
   } else if (isSupportRole) {
     starterPool.add(3865);
   } else {
-    for (const laneStart of [1054, 1055, 1056, 1083]) starterPool.add(laneStart);
+    if (isSwiftplayMode(ctx.gameMode)) {
+      for (const guardianId of [2051, 3112, 3177, 3184]) starterPool.add(guardianId);
+    } else {
+      for (const laneStart of [1054, 1055, 1056, 1083]) starterPool.add(laneStart);
+    }
   }
   for (const consId of [2003, 2031, 2055]) {
     if (patchService.isValidItemId(consId)) starterPool.add(consId);

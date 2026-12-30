@@ -2480,6 +2480,59 @@ test('analyzeDraftComposition returns expanded 10-12 grid options with clean non
   }
 });
 
+test('Swiftplay uses Guardian starters and Baron at 12:00 instead of Doran / Herald', async () => {
+  const urgotSwift: LiveGameData = {
+    activePlayer: {
+      currentGold: 1400,
+      level: 3,
+      summonerName: 'FornitoGonzalezS',
+      championStats: {
+        abilityPower: 0, armor: 36, attackDamage: 63, attackSpeed: 0.62,
+        currentHealth: 655, maxHealth: 655, magicResist: 32, moveSpeed: 330, resourceMax: 340, resourceValue: 340,
+      },
+    },
+    allPlayers: [
+      {
+        championName: 'Urgot', isBot: false, isDead: false, items: [], level: 3, position: 'TOP',
+        rawChampionName: 'Urgot', respawnTimer: 0, summonerName: 'FornitoGonzalezS', team: 'ORDER', skinID: 0,
+        scores: { assists: 0, creepScore: 0, deaths: 0, kills: 0, wardScore: 0 },
+      },
+    ],
+    events: { Events: [] },
+    gameData: { gameMode: 'SWIFTPLAY', gameTime: 30, mapName: 'Map11', mapNumber: 11 },
+  };
+
+  const snap = buildGameMathSnapshot(urgotSwift, patchService);
+  assert.equal(snap.myRole, 'TOP');
+  assert.ok(
+    snap.candidateItems.some((c) => c.itemId === 2051 || c.itemId === 3177 || c.itemId === 3184),
+    'Swiftplay must recommend a Guardian starter, never a removed Doran item',
+  );
+  assert.equal(snap.candidateItems.some((c) => c.itemId === 1054 || c.itemId === 1055 || c.itemId === 1056), false);
+
+  const plan = getOrderedChampionBuildPlan(
+    {
+      championName: 'Ahri',
+      role: 'MIDDLE',
+      enemyHasHighHeal: false,
+      enemyHeavyCc: false,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+      gameMode: 'SWIFTPLAY',
+    },
+    patchService,
+  );
+  assert.equal(plan.starterIds[0], 3112);
+
+  const { computeObjectiveTimers } = await import('../engine/mathEngine.js');
+  const timers = computeObjectiveTimers({
+    ...urgotSwift,
+    gameData: { ...urgotSwift.gameData, gameTime: 690 },
+  });
+  assert.equal(timers.objectiveTimers.some((t) => t.id === 'voidgrubs' || t.id === 'herald'), false);
+  assert.ok(timers.objectiveTimers.some((t) => t.id === 'baron'));
+});
+
 
 
 

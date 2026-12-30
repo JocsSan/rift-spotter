@@ -40,7 +40,10 @@ interface CacheEntry {
   response: CopilotAdviceResponse;
 }
 
+export type AiProviderMode = 'gemini' | 'ollama' | 'math';
+
 export interface OrchestratorDeps {
+  mode?: AiProviderMode;
   geminiApiKey?: string;
   geminiPrimaryModel?: string;
   geminiFallbackModel?: string;
@@ -48,6 +51,13 @@ export interface OrchestratorDeps {
   ollamaLiveModel?: string;
   cacheTtlMs?: number;
   fetchImpl?: typeof fetch;
+}
+
+export interface OrchestratorSettings {
+  mode: AiProviderMode;
+  geminiApiKey: string;
+  ollamaUrl: string;
+  ollamaLiveModel: string;
 }
 
 function buildFingerprint(
@@ -70,11 +80,12 @@ function buildFingerprint(
 
 export class AiOrchestratorService {
   private cache = new Map<string, CacheEntry>();
-  private readonly geminiApiKey: string;
+  private mode: AiProviderMode;
+  private geminiApiKey: string;
   private readonly geminiPrimaryModel: string;
   private readonly geminiFallbackModel: string;
-  private readonly ollamaUrl: string;
-  private readonly ollamaLiveModel: string;
+  private ollamaUrl: string;
+  private ollamaLiveModel: string;
   private readonly cacheTtlMs: number;
   private readonly fetchFn: typeof fetch;
 
@@ -86,10 +97,31 @@ export class AiOrchestratorService {
     this.ollamaLiveModel = deps.ollamaLiveModel ?? config.ollamaLiveModel;
     this.cacheTtlMs = deps.cacheTtlMs ?? config.adviceCacheTtlMs;
     this.fetchFn = deps.fetchImpl ?? fetch;
+    this.mode = deps.mode ?? (this.geminiApiKey ? 'gemini' : this.ollamaUrl ? 'ollama' : 'math');
+  }
+
+  applySettings(settings: OrchestratorSettings): void {
+    this.mode = settings.mode;
+    this.geminiApiKey = settings.geminiApiKey;
+    this.ollamaUrl = settings.ollamaUrl;
+    this.ollamaLiveModel = settings.ollamaLiveModel;
+    this.clearCache();
+  }
+
+  getMode(): AiProviderMode {
+    return this.mode;
   }
 
   clearCache(): void {
     this.cache.clear();
+  }
+
+  private canUseGemini(): boolean {
+    return this.mode === 'gemini' && Boolean(this.geminiApiKey);
+  }
+
+  private canUseOllama(): boolean {
+    return this.mode === 'ollama' && Boolean(this.ollamaUrl);
   }
 
   async getLiveAdvice(
@@ -115,7 +147,7 @@ export class AiOrchestratorService {
     let usedProvider: CopilotAdviceResponse['provider'] = 'math-fallback';
 
     // 1. Primary Cloud: configured Gemini primary model
-    if (this.geminiApiKey) {
+    if (this.canUseGemini()) {
       try {
         parsedRaw = await this.callGemini(this.geminiPrimaryModel, systemPrompt, userPrompt, 9000);
         usedProvider = this.geminiPrimaryModel;
@@ -131,7 +163,7 @@ export class AiOrchestratorService {
     }
 
     // 3. Local Fallback: Ollama
-    if (!parsedRaw && this.ollamaUrl) {
+    if (!parsedRaw && this.canUseOllama()) {
       try {
         parsedRaw = await this.callOllama(systemPrompt, userPrompt, 7000);
         usedProvider = 'ollama-local';
@@ -200,7 +232,7 @@ export class AiOrchestratorService {
       patchVersion: this.patchService.getPatchVersion(),
     };
 
-    if (!this.geminiApiKey) {
+    if (!this.canUseGemini() && !this.canUseOllama()) {
       return fallback;
     }
 
@@ -217,7 +249,9 @@ Candidatos evaluados con estadísticas reales:
 ${draftRec.suggestedChampions.map((c) => `- [${c.category}] ${c.name}: ${c.metaWinratePct}% WR Parche | ${c.fitScorePct}% Sinergia | Cuenta jugador: ${c.personalSummary} | Nota: ${c.reason}`).join('\n')}`;
 
     try {
-      const parsed = await this.callGemini(this.geminiPrimaryModel, systemPrompt, userPrompt, 9000);
+      const parsed = this.canUseGemini()
+        ? await this.callGemini(this.geminiPrimaryModel, systemPrompt, userPrompt, 9000)
+        : await this.callOllama(systemPrompt, userPrompt, 7000);
       return {
         type: 'draft',
         role: champSelect.localAssignedPosition,
@@ -228,7 +262,7 @@ ${draftRec.suggestedChampions.map((c) => `- [${c.category}] ${c.name}: ${c.metaW
           rationale: o.rationale,
           priority: o.priority,
         })),
-        provider: this.geminiPrimaryModel,
+        provider: this.canUseGemini() ? this.geminiPrimaryModel : 'ollama-local',
         cached: false,
         latencyMs: Date.now() - start,
         generatedAt: new Date().toISOString(),
