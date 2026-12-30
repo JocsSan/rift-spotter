@@ -12,8 +12,9 @@ import {
   buildGameMathSnapshot,
   buildHomeDashboard,
 } from './engine/mathEngine.js';
-import { buildChampionRuneAndItemSetup } from './engine/runeAndBuildBuilder.js';
+import { buildChampionRuneAndItemSetup, classifyLaneOpponentArchetype } from './engine/runeAndBuildBuilder.js';
 import { AiOrchestratorService } from './services/aiOrchestrator.js';
+import { DecisionAuditLogger } from './services/decisionAuditLogger.js';
 import { LcuConnectorService } from './services/lcuConnector.js';
 import { LiveClientMonitorService } from './services/liveClientMonitor.js';
 import { type DemoScenarioName, getDemoScenario } from './services/mockScenarios.js';
@@ -43,6 +44,7 @@ export interface ServerDeps {
   playerStats?: PlayerStatsSyncService;
   ttsService?: TtsService;
   opggService?: OpggMetaService;
+  decisionLogger?: DecisionAuditLogger;
   port?: number;
 }
 
@@ -57,6 +59,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   const playerStats = deps.playerStats ?? new PlayerStatsSyncService(patchService);
   const ttsService = deps.ttsService ?? new TtsService();
   const opggService = deps.opggService ?? new OpggMetaService();
+  const decisionLogger = deps.decisionLogger ?? new DecisionAuditLogger();
   const listenPort = deps.port ?? config.port;
 
   let demoScenario: string | null = null;
@@ -94,6 +97,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   }
 
   const opggRefreshInFlight = new Set<string>();
+  const opggMatchupInFlight = new Set<string>();
 
   function scheduleOpggBuildRefresh(championName: string, role: Role): void {
     if (!autopilotEnabled || !championName || championName === 'Sin elegir' || role === 'UNKNOWN') return;
@@ -113,6 +117,36 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       })
       .finally(() => {
         opggRefreshInFlight.delete(key);
+      });
+  }
+
+  function scheduleOpggMatchupRefresh(championName: string, opponentName: string | null | undefined, role: Role): void {
+    if (
+      !autopilotEnabled ||
+      !championName ||
+      !opponentName ||
+      championName === 'Sin elegir' ||
+      opponentName === 'Sin elegir' ||
+      role === 'UNKNOWN'
+    ) {
+      return;
+    }
+    if (opggService.hasMatchupGuide(championName, opponentName, role)) return;
+    const key = `${championName.toLowerCase()}_vs_${opponentName.toLowerCase()}_${role}`;
+    if (opggMatchupInFlight.has(key)) return;
+    opggMatchupInFlight.add(key);
+    void opggService
+      .ensureMatchupGuideLoaded(championName, opponentName, role)
+      .then((guide) => {
+        if (guide) {
+          broadcast('state', computeState());
+          if (getEffectiveChampSelect()?.active) {
+            handleChampSelectAutopilot();
+          }
+        }
+      })
+      .finally(() => {
+        opggMatchupInFlight.delete(key);
       });
   }
 
@@ -154,6 +188,9 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     if (mathSnapshot?.myChampion) {
       void patchService.ensureChampionSpellsLoaded(mathSnapshot.myChampion);
       scheduleOpggBuildRefresh(mathSnapshot.myChampion, mathSnapshot.myRole);
+      if (mathSnapshot.directLaneOpponent) {
+        scheduleOpggMatchupRefresh(mathSnapshot.myChampion, mathSnapshot.directLaneOpponent, mathSnapshot.myRole);
+      }
     }
     if (champSelect?.active && champSelect.localChampionName && champSelect.localChampionName !== 'Sin elegir') {
       void patchService.ensureChampionSpellsLoaded(champSelect.localChampionName);
@@ -167,9 +204,16 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     if (champSelect?.active) {
       const targetRole: Role =
         champSelect.localAssignedPosition === 'UNKNOWN' ? 'JUNGLE' : champSelect.localAssignedPosition;
-      // Preload OP.GG counters for likely direct lane rival
+      // Preload OP.GG counters + 1v1 matchup guide for likely direct lane rival
       if (draftRecommendation?.likelyLaneEnemy?.championName) {
         scheduleOpggBuildRefresh(draftRecommendation.likelyLaneEnemy.championName, targetRole);
+        if (champSelect.localChampionName && champSelect.localChampionName !== 'Sin elegir') {
+          scheduleOpggMatchupRefresh(
+            champSelect.localChampionName,
+            draftRecommendation.likelyLaneEnemy.championName,
+            targetRole,
+          );
+        }
       }
       // Preload up to 2 other visible enemies for defensive counter checks
       let enemyPrefetched = 0;
@@ -267,6 +311,16 @@ export function createCopilotServer(deps: ServerDeps = {}) {
       updatedAt: new Date().toISOString(),
     };
 
+    decisionLogger.recordChampSelectSetup({
+      championName: state.champSelect.localChampionName,
+      role: state.champSelect.localAssignedPosition,
+      opponentChampion: state.draftRecommendation.likelyLaneEnemy?.championName ?? null,
+      archetypeLabel: state.draftRecommendation.archetypeLabel ?? 'Adaptativo',
+      spellsLabel: state.draftRecommendation.recommendedSpells?.label,
+      skillSummary: state.draftRecommendation.skillPlan?.summaryLabel,
+      skillMatchupNote: state.draftRecommendation.skillPlan?.matchupNote,
+    });
+
     broadcast('state', computeState());
     broadcast('auto_setup', autoSetupStatus);
 
@@ -353,14 +407,17 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     }
   }
 
-  // Forward live events to connected phones + Zero-click Autopilot
+  // Forward live events to connected phones + Zero-click Autopilot + Decision Audit Logs
   liveMonitor.on('dataUpdate', () => {
     const state = computeState();
+    const liveDataNow = liveMonitor.getCurrentData();
+    if (state.mathSnapshot) {
+      decisionLogger.recordLiveSnapshot(state.mathSnapshot, liveDataNow);
+    }
     broadcast('state', state);
 
     if (!autopilotEnabled) return;
-    const liveData = liveMonitor.getCurrentData();
-    if (!liveData) {
+    if (!liveDataNow) {
       hasSentInitialGameplan = false;
       return;
     }
@@ -374,6 +431,8 @@ export function createCopilotServer(deps: ServerDeps = {}) {
   });
 
   liveMonitor.on('disconnected', () => {
+    const prevState = computeState();
+    void decisionLogger.finalizeMatch(prevState.mathSnapshot, liveMonitor.getCurrentData()).catch(() => {});
     hasSentInitialGameplan = false;
     manualRoleOverride = 'AUTO';
     lastLcuAssignedRole = null;
@@ -442,6 +501,29 @@ export function createCopilotServer(deps: ServerDeps = {}) {
 
   app.get('/api/macro-coach', (_req, res) => {
     res.json(buildMacroCoachReport(playerStats.getSnapshot()));
+  });
+
+  app.get('/api/logs/matches', async (_req, res) => {
+    try {
+      const matches = await decisionLogger.listRecentMatches(15);
+      res.json({ ok: true, matches });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/logs/decisions', async (req, res) => {
+    try {
+      const matchId = typeof req.query?.matchId === 'string' ? req.query.matchId.trim() : undefined;
+      const log = await decisionLogger.getMatchLog(matchId);
+      if (!log) {
+        res.json({ ok: true, log: null, decisions: [] });
+        return;
+      }
+      res.json({ ok: true, log, decisions: log.decisions });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error).message });
+    }
   });
 
   app.post('/api/player/sync', async (_req, res) => {
@@ -559,6 +641,14 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     const enemyHeavyAd = enemyTags.filter((t) => t.damageProfile === 'AD' || t.damageProfile === 'HYBRID').length >= 3;
     const enemyTankCount = enemyTags.filter((t) => t.isTank).length;
     const opggBuild = opggService.getChampionBuild(championName, role);
+    const opponentName = cs
+      ? analyzeDraftComposition(cs, patchService, playerStats, opggService, profileStore.getProfile())
+          .likelyLaneEnemy?.championName
+      : undefined;
+    const opggMatchup = opponentName ? opggService.getMatchupGuide(championName, opponentName, role) : null;
+    const opponentArchetype = opponentName
+      ? classifyLaneOpponentArchetype(opponentName, patchService)
+      : undefined;
 
     const setup = buildChampionRuneAndItemSetup(
       {
@@ -570,9 +660,23 @@ export function createCopilotServer(deps: ServerDeps = {}) {
         enemyHeavyAd,
         enemyTankCount,
         opggBuild,
+        opggMatchup,
+        opponentChampion: opponentName,
+        opponentArchetype,
       },
       patchService,
     );
+
+    decisionLogger.recordChampSelectSetup({
+      championName,
+      role,
+      opponentChampion: opponentName ?? null,
+      archetypeLabel: setup.archetypeLabel,
+      spellsLabel: setup.recommendedSpells?.label,
+      starterIds: setup.buildPlan.starterIds,
+      bootsId: setup.buildPlan.bootsId,
+      decisionNotes: setup.decisionNotes,
+    });
 
     try {
       const runeResult = await lcuConnector.applyRunePage(setup.runePage);
@@ -891,6 +995,7 @@ export function createCopilotServer(deps: ServerDeps = {}) {
     liveMonitor,
     aiOrchestrator,
     profileStore,
+    decisionLogger,
     computeState,
     start,
     stop,

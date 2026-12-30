@@ -1,4 +1,4 @@
-import type { ChampionSpellMeta, Role, SkillKey, SkillLevelStep, SkillOrderPlan } from '../types/lol.js';
+import type { ChampionSpellMeta, MatchupArchetype, Role, SkillKey, SkillLevelStep, SkillOrderPlan } from '../types/lol.js';
 
 export type { SkillKey, SkillLevelStep, SkillOrderPlan };
 export type BasicSkillKey = 'Q' | 'W' | 'E';
@@ -132,6 +132,139 @@ const SKILL_RULES: Record<string, ChampionSkillRule> = {
   janna: { start1to3: ['W', 'Q', 'E'], maxBasic: ['E', 'W', 'Q'] },
 };
 
+interface MatchupSkillOverrideRule {
+  matchArchetypes?: MatchupArchetype[];
+  matchOpponents?: string[];
+  exactPrefix?: SkillKey[];
+  start1to3?: [BasicSkillKey, BasicSkillKey, BasicSkillKey];
+  maxBasic?: [BasicSkillKey, BasicSkillKey, BasicSkillKey];
+  note: string;
+}
+
+const MATCHUP_SKILL_OVERRIDES: Record<string, MatchupSkillOverrideRule[]> = {
+  gangplank: [
+    {
+      matchOpponents: ['darius', 'sett', 'renekton', 'garen', 'mordekaiser', 'illaoi', 'volibear', 'trundle'],
+      exactPrefix: ['Q', 'E', 'Q', 'W'],
+      maxBasic: ['Q', 'E', 'W'],
+      note: '2 pts en Q al Nv 3 para desgastar fuera del rango de agarre/all-in.',
+    },
+    {
+      matchArchetypes: ['RANGED_POKE'],
+      exactPrefix: ['Q', 'E', 'W', 'Q'],
+      maxBasic: ['Q', 'E', 'W'],
+      note: 'Barril (E) temprano al Nv 2 para contestar rango y oleada.',
+    },
+  ],
+  malphite: [
+    {
+      matchArchetypes: ['MELEE_ALL_IN'],
+      matchOpponents: ['tryndamere', 'jax', 'irelia', 'fiora', 'yasuo', 'yone', 'darius', 'renekton'],
+      start1to3: ['W', 'E', 'Q'],
+      maxBasic: ['W', 'E', 'Q'],
+      note: 'Max W/E vs luchador AD cuerpo a cuerpo (armadura y reducción de vel. ataque).',
+    },
+    {
+      matchArchetypes: ['RANGED_POKE'],
+      start1to3: ['Q', 'E', 'W'],
+      maxBasic: ['Q', 'E', 'W'],
+      note: 'Max Q para poke y sustain de línea vs rival de rango.',
+    },
+  ],
+  nasus: [
+    {
+      matchOpponents: ['darius', 'teemo', 'vayne', 'quinn', 'kennen', 'jayce', 'olaf'],
+      matchArchetypes: ['RANGED_POKE'],
+      exactPrefix: ['E', 'Q', 'W', 'E'],
+      maxBasic: ['Q', 'E', 'W'],
+      note: 'Puntos tempranos en E para farmear seguro vs lane bully/rango.',
+    },
+  ],
+  yasuo: [
+    {
+      matchArchetypes: ['RANGED_POKE'],
+      start1to3: ['Q', 'E', 'W'],
+      maxBasic: ['Q', 'E', 'W'],
+      note: 'Muro (W) asegurado al Nv 3 contra poke de rango.',
+    },
+    {
+      matchArchetypes: ['MELEE_ALL_IN'],
+      exactPrefix: ['Q', 'E', 'Q', 'W'],
+      maxBasic: ['Q', 'E', 'W'],
+      note: '2 pts en Q al Nv 3 para trades cortos vs melee all-in.',
+    },
+  ],
+  irelia: [
+    {
+      matchArchetypes: ['RANGED_POKE'],
+      start1to3: ['Q', 'E', 'W'],
+      maxBasic: ['Q', 'W', 'E'],
+      note: 'Q/E tempranos para all-in sobre rival de rango.',
+    },
+  ],
+  jax: [
+    {
+      matchArchetypes: ['RANGED_POKE'],
+      start1to3: ['E', 'Q', 'W'],
+      maxBasic: ['W', 'Q', 'E'],
+      note: 'E y Q en Nv 1-2 para saltar y mitigar poke de rango.',
+    },
+  ],
+};
+
+function complete1to18FromPrefix(
+  prefix: SkillKey[],
+  maxBasic: [BasicSkillKey, BasicSkillKey, BasicSkillKey],
+): SkillKey[] {
+  const ranks: Record<SkillKey, number> = { Q: 0, W: 0, E: 0, R: 0 };
+  const seq: SkillKey[] = [];
+
+  for (let i = 0; i < Math.min(18, prefix.length); i++) {
+    const lvl = i + 1;
+    const raw = prefix[i];
+    const allowedR = lvl >= 16 ? 3 : lvl >= 11 ? 2 : lvl >= 6 ? 1 : 0;
+    const maxBasicAllowed = Math.min(5, Math.ceil(lvl / 2));
+
+    const isLegal =
+      raw === 'R'
+        ? ranks.R < allowedR
+        : ranks[raw] < maxBasicAllowed && ranks[raw] < 5;
+
+    if (isLegal) {
+      ranks[raw] += 1;
+      seq.push(raw);
+    } else {
+      const next = pickLiveNextSkill(lvl, ranks, ['Q', 'W', 'E'], maxBasic);
+      ranks[next] += 1;
+      seq.push(next);
+    }
+  }
+
+  for (let lvl = seq.length + 1; lvl <= 18; lvl++) {
+    const allowedR = lvl >= 16 ? 3 : lvl >= 11 ? 2 : lvl >= 6 ? 1 : 0;
+    if (ranks.R < allowedR) {
+      ranks.R += 1;
+      seq.push('R');
+      continue;
+    }
+    const maxBasicAllowed = Math.min(5, Math.ceil(lvl / 2));
+    let chosen: BasicSkillKey = maxBasic[0];
+    for (const candidate of maxBasic) {
+      if (ranks[candidate] < maxBasicAllowed && ranks[candidate] < 5) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (ranks[chosen] >= 5) {
+      chosen = maxBasic.find((c) => ranks[c] < 5) ?? maxBasic[0];
+    }
+    ranks[chosen] += 1;
+    seq.push(chosen);
+  }
+
+  return seq;
+}
+
 function generate1to18Sequence(
   start1to3: [BasicSkillKey, BasicSkillKey, BasicSkillKey],
   maxBasic: [BasicSkillKey, BasicSkillKey, BasicSkillKey],
@@ -173,10 +306,25 @@ function pickLiveNextSkill(
   currentRanks: Record<SkillKey, number>,
   start1to3: [BasicSkillKey, BasicSkillKey, BasicSkillKey],
   maxBasic: [BasicSkillKey, BasicSkillKey, BasicSkillKey],
+  idealSeq?: SkillKey[],
 ): SkillKey {
   const allowedR = targetLevel >= 16 ? 3 : targetLevel >= 11 ? 2 : targetLevel >= 6 ? 1 : 0;
   if (currentRanks.R < allowedR) {
     return 'R';
+  }
+
+  // Respect exact early skill sequence (including 2-point Lv 3 patterns like GP Q-E-Q-W)
+  if (idealSeq && idealSeq.length >= Math.min(4, targetLevel)) {
+    const maxBasicAllowed = Math.min(5, Math.ceil(targetLevel / 2));
+    const earlyEnd = Math.min(4, targetLevel, idealSeq.length);
+    const desiredPrefix = countRanksInSequence(idealSeq.slice(0, earlyEnd));
+    for (let i = 0; i < earlyEnd; i++) {
+      const k = idealSeq[i];
+      if (k === 'R') continue;
+      if (currentRanks[k] < desiredPrefix[k] && currentRanks[k] < maxBasicAllowed && currentRanks[k] < 5) {
+        return k;
+      }
+    }
   }
 
   if (targetLevel <= 3) {
@@ -295,17 +443,74 @@ export function buildSkillOrderPlan(
   spellsMeta?: ChampionSpellMeta[],
   actualSpentOrder?: SkillKey[],
   opggSkillOrder?: SkillKey[],
+  opponentChampion?: string,
+  opponentArchetype?: MatchupArchetype,
+  opggMatchupSkillOrder?: SkillKey[],
 ): SkillOrderPlan {
-  const opggDerived = deriveRulesFromOpggOrder(opggSkillOrder);
-  const rule = SKILL_RULES[normKey(championName)];
+  const champNorm = normKey(championName);
+  const oppNorm = opponentChampion ? normKey(opponentChampion) : '';
+  const rule = SKILL_RULES[champNorm];
   const roleOverride = rule?.byRole?.[role];
-  const start1to3: [BasicSkillKey, BasicSkillKey, BasicSkillKey] =
-    opggDerived?.start1to3 ?? roleOverride?.start1to3 ?? rule?.start1to3 ?? ['Q', 'W', 'E'];
+
+  // Resolve matchup override when no dedicated OP.GG matchup guide sequence overrides it
+  const matchupCandidates = MATCHUP_SKILL_OVERRIDES[champNorm] ?? [];
+  const matchedOverride =
+    opponentChampion || opponentArchetype
+      ? matchupCandidates.find((m) => oppNorm && m.matchOpponents?.includes(oppNorm)) ??
+        matchupCandidates.find((m) => opponentArchetype && m.matchArchetypes?.includes(opponentArchetype)) ??
+        null
+      : null;
+
+  const effectiveRawOrder =
+    opggMatchupSkillOrder && opggMatchupSkillOrder.length >= 9
+      ? opggMatchupSkillOrder
+      : opggSkillOrder && opggSkillOrder.length >= 9
+        ? opggSkillOrder
+        : null;
+
+  const opggDerived = deriveRulesFromOpggOrder(effectiveRawOrder ?? undefined);
+  const hasMatchupOpgg = Boolean(opggMatchupSkillOrder && opggMatchupSkillOrder.length >= 9);
+
   const maxBasic: [BasicSkillKey, BasicSkillKey, BasicSkillKey] =
-    opggDerived?.maxBasic ?? roleOverride?.maxBasic ?? rule?.maxBasic ?? ['Q', 'W', 'E'];
+    hasMatchupOpgg && opggDerived
+      ? opggDerived.maxBasic
+      : matchedOverride?.maxBasic ?? opggDerived?.maxBasic ?? roleOverride?.maxBasic ?? rule?.maxBasic ?? ['Q', 'W', 'E'];
+
+  let idealSeq: SkillKey[];
+  let sourceLabel: string | undefined;
+  let matchupNote: string | undefined;
+
+  if (hasMatchupOpgg && opggMatchupSkillOrder) {
+    idealSeq = complete1to18FromPrefix(opggMatchupSkillOrder, maxBasic);
+    sourceLabel = opponentChampion ? `OP.GG vs ${opponentChampion}` : 'OP.GG Matchup';
+    matchupNote = opponentChampion
+      ? `Secuencia OP.GG específica contra ${opponentChampion}.`
+      : 'Secuencia OP.GG de duelo directo.';
+  } else if (matchedOverride?.exactPrefix) {
+    idealSeq = complete1to18FromPrefix(matchedOverride.exactPrefix, maxBasic);
+    sourceLabel = opponentChampion ? `Matchup vs ${opponentChampion}` : 'Matchup 1v1';
+    matchupNote = matchedOverride.note;
+  } else if (matchedOverride?.start1to3) {
+    idealSeq = generate1to18Sequence(matchedOverride.start1to3, maxBasic);
+    sourceLabel = opponentChampion ? `Matchup vs ${opponentChampion}` : 'Matchup 1v1';
+    matchupNote = matchedOverride.note;
+  } else if (opggSkillOrder && opggSkillOrder.length >= 11) {
+    // Preserve exact real OP.GG sequence including 2-point Lv 3 tricks (e.g. Q-E-Q-W)!
+    idealSeq = complete1to18FromPrefix(opggSkillOrder, maxBasic);
+    sourceLabel = 'OP.GG en vivo';
+  } else {
+    const startFallback = opggDerived?.start1to3 ?? roleOverride?.start1to3 ?? rule?.start1to3 ?? ['Q', 'W', 'E'];
+    idealSeq = generate1to18Sequence(startFallback, maxBasic);
+    sourceLabel = opggSkillOrder && opggSkillOrder.length > 0 ? 'OP.GG en vivo' : 'Base local';
+  }
+
+  const start1to3 = [
+    (idealSeq[0] === 'R' ? 'Q' : idealSeq[0]) as BasicSkillKey,
+    (idealSeq[1] === 'R' ? 'W' : idealSeq[1]) as BasicSkillKey,
+    (idealSeq[2] === 'R' ? 'E' : idealSeq[2]) as BasicSkillKey,
+  ] as [BasicSkillKey, BasicSkillKey, BasicSkillKey];
 
   const maxOrder: SkillKey[] = ['R', ...maxBasic];
-  const idealSeq = generate1to18Sequence(start1to3, maxBasic);
 
   const currentRanks: Record<SkillKey, number> = {
     Q: Math.max(0, liveAbilities?.Q?.abilityLevel ?? 0),
@@ -342,7 +547,7 @@ export function buildSkillOrderPlan(
     // Dynamically simulate ALL remaining levels from actual currentRanks
     const simRanks: Record<SkillKey, number> = { ...currentRanks };
     for (let lvl = spentPoints + 1; lvl <= 18; lvl++) {
-      const pick = pickLiveNextSkill(lvl, simRanks, start1to3, maxBasic);
+      const pick = pickLiveNextSkill(lvl, simRanks, start1to3, maxBasic, idealSeq);
       simRanks[pick] = Math.min(pick === 'R' ? 3 : 5, simRanks[pick] + 1);
       let status: SkillLevelStep['status'] = 'FUTURE';
       if (unspentPoints > 0 && lvl === spentPoints + 1) {
@@ -382,7 +587,7 @@ export function buildSkillOrderPlan(
         : Math.min(18, clampedLevel + 1);
 
   const recommendNowKey = hasLiveAbilities
-    ? pickLiveNextSkill(targetPointLevel, currentRanks, start1to3, maxBasic)
+    ? pickLiveNextSkill(targetPointLevel, currentRanks, start1to3, maxBasic, idealSeq)
     : idealSeq[targetPointLevel - 1] ?? start1to3[0];
 
   const mergedSpells: ChampionSpellMeta[] = (['Q', 'W', 'E', 'R'] as SkillKey[]).map((key) => {
@@ -428,6 +633,8 @@ export function buildSkillOrderPlan(
     recommendNowAbilityName: rawAbilityName,
     recommendNowText,
     adaptedFromMistake,
+    ...(matchupNote ? { matchupNote } : {}),
+    ...(sourceLabel ? { sourceLabel } : {}),
     spells: mergedSpells,
     currentRanks,
     levels1to18,

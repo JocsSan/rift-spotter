@@ -10,6 +10,7 @@ import {
   buildHomeDashboard,
   computeBuildRoute,
   computeCandidateItems,
+  computeDynamicTacticalEvents,
   computeLanePowerDeltas,
   computeMetaOpScore,
   computeThreatAnalysis,
@@ -19,15 +20,21 @@ import {
 } from '../engine/mathEngine.js';
 import {
   buildChampionRuneAndItemSetup,
+  classifyLaneOpponentArchetype,
   getOrderedChampionBuildPlan,
   recommendSupportQuestEvolution,
 } from '../engine/runeAndBuildBuilder.js';
 import { buildSkillOrderPlan } from '../engine/skillOrderBuilder.js';
 import { getDemoScenario } from '../services/mockScenarios.js';
-import { OpggMetaService, parseOpggConstructorText, type OpggChampionBuild } from '../services/opggMetaService.js';
+import {
+  OpggMetaService,
+  parseOpggConstructorText,
+  pickBestVariantByWinrate,
+  type OpggChampionBuild,
+} from '../services/opggMetaService.js';
 import { PatchSyncService } from '../services/patchSync.js';
 import { PlayerStatsSyncService } from '../services/playerStatsSync.js';
-import type { LiveGameData, Role } from '../types/lol.js';
+import type { DecisionNote, LiveGameData, LiveTrackerContext, Role } from '../types/lol.js';
 
 const patchService = new PatchSyncService();
 
@@ -2478,6 +2485,318 @@ test('analyzeDraftComposition returns expanded 10-12 grid options with clean non
     );
     assert.ok(s.tags.length >= 1 && s.tags.length <= 3);
   }
+});
+
+test('Jhin 13/1 vs triple AD protects Core 1-3, never injects Death Dance (6333), and logs decisionNotes', () => {
+  const mkItem = (itemID: number, displayName: string, slot: number, price: number) => ({
+    itemID,
+    count: 1,
+    displayName,
+    slot,
+    price,
+    canUse: false,
+    consumable: false,
+    rawDescription: '',
+    rawDisplayName: displayName,
+  });
+  const jhinLive: LiveGameData = {
+    activePlayer: {
+      championStats: {
+        attackDamage: 320,
+        abilityPower: 0,
+        armor: 65,
+        magicResist: 42,
+        attackSpeed: 0.9,
+        moveSpeed: 390,
+        currentHealth: 1500,
+        maxHealth: 1650,
+        resourceValue: 400,
+        resourceMax: 700,
+      },
+      currentGold: 1850,
+      level: 14,
+      riotIdGameName: 'FornitoGonzalezz',
+      summonerName: 'FornitoGonzalezz',
+      abilities: {
+        Q: { abilityLevel: 5 },
+        W: { abilityLevel: 4 },
+        E: { abilityLevel: 2 },
+        R: { abilityLevel: 2 },
+      },
+    },
+    allPlayers: [
+      {
+        championName: 'Jhin',
+        isBot: false,
+        rawChampionName: 'game_character_displayname_Jhin',
+        skinID: 0,
+        isDead: false,
+        items: [
+          mkItem(6676, 'The Collector', 0, 3000),
+          mkItem(3153, 'Blade of the Ruined King', 1, 3200),
+          mkItem(3009, 'Boots of Swiftness', 2, 1000),
+        ],
+        level: 14,
+        position: 'BOTTOM',
+        respawnTimer: 0,
+        scores: { assists: 5, creepScore: 176, deaths: 1, kills: 13, wardScore: 12 },
+        summonerName: 'FornitoGonzalezz',
+        riotIdGameName: 'FornitoGonzalezz',
+        team: 'ORDER',
+      },
+      { championName: 'Mordekaiser', isBot: false, rawChampionName: 'Mordekaiser', skinID: 0, isDead: false, items: [mkItem(3116, 'Rylai', 0, 2600)], level: 16, position: 'TOP', respawnTimer: 0, scores: { assists: 1, creepScore: 157, deaths: 3, kills: 3, wardScore: 8 }, summonerName: 'E1', team: 'CHAOS' },
+      { championName: 'Master Yi', isBot: false, rawChampionName: 'MasterYi', skinID: 0, isDead: false, items: [mkItem(3153, 'BotRK', 0, 3200), mkItem(3091, 'Wits End', 1, 2800)], level: 12, position: 'JUNGLE', respawnTimer: 0, scores: { assists: 0, creepScore: 130, deaths: 8, kills: 1, wardScore: 5 }, summonerName: 'E2', team: 'CHAOS' },
+      { championName: 'Caitlyn', isBot: false, rawChampionName: 'Caitlyn', skinID: 0, isDead: false, items: [mkItem(3031, 'IE', 0, 3400), mkItem(3036, 'LDR', 1, 3100)], level: 15, position: 'MIDDLE', respawnTimer: 0, scores: { assists: 1, creepScore: 205, deaths: 4, kills: 4, wardScore: 10 }, summonerName: 'E3', team: 'CHAOS' },
+      { championName: 'Twitch', isBot: false, rawChampionName: 'Twitch', skinID: 0, isDead: false, items: [mkItem(3153, 'BotRK', 0, 3200), mkItem(3085, 'Runaan', 1, 2650)], level: 12, position: 'BOTTOM', respawnTimer: 0, scores: { assists: 1, creepScore: 175, deaths: 5, kills: 4, wardScore: 6 }, summonerName: 'E4', team: 'CHAOS' },
+      { championName: 'Seraphine', isBot: false, rawChampionName: 'Seraphine', skinID: 0, isDead: false, items: [mkItem(3116, 'Rylai', 0, 2600)], level: 11, position: 'UTILITY', respawnTimer: 0, scores: { assists: 4, creepScore: 47, deaths: 8, kills: 2, wardScore: 22 }, summonerName: 'E5', team: 'CHAOS' },
+    ],
+    events: { Events: [] },
+    gameData: { gameMode: 'CLASSIC', gameTime: 1680, mapName: 'Map11', mapNumber: 11 },
+  };
+
+  const jhinOpgg: OpggChampionBuild = {
+    championName: 'Jhin',
+    role: 'BOTTOM',
+    source: 'opgg',
+    fetchedAt: new Date().toISOString(),
+    starterIds: [1055, 2003],
+    bootsId: 3009,
+    coreItemIds: [6676, 3153, 3031],
+    fourthItemIds: [3036, 3072],
+    fifthItemIds: [3072, 3142],
+    runePage: null,
+    skillOrder: ['Q', 'W', 'E', 'Q', 'Q', 'R', 'Q', 'W', 'Q', 'W', 'R', 'W', 'W', 'E', 'E'],
+    summonerSpellIds: [4, 21],
+    weakCounters: [],
+  };
+
+  const threat = {
+    ...computeThreatAnalysis(jhinLive, patchService),
+    adThreatPct: 70,
+    apThreatPct: 30,
+  };
+  const notes: DecisionNote[] = [];
+  const route = computeBuildRoute(jhinLive, patchService, 'BOTTOM', threat, jhinOpgg, { decisionNotesOut: notes });
+  const itemIds = route.map((s) => s.itemId);
+
+  assert.equal(itemIds.includes(6333), false, 'Ranged crit ADC Jhin must NEVER receive Death Dance (6333)');
+  assert.ok(itemIds.includes(3026), 'Snowballing ranged crit ADC Jhin should inject Guardian Angel (3026) in Late slot');
+  const ieIdx = itemIds.indexOf(3031);
+  assert.ok(ieIdx >= 0 && ieIdx <= 4, 'Infinity Edge (3031) must remain in Core 1-3');
+  assert.ok(notes.some((n) => n.kind === 'BUILD' && n.detail.includes('6333') && n.detail.includes('snowball')));
+
+  // Verify melee AD bruiser still keeps 6333 as valid Anti-AD
+  const wwScenario = getDemoScenario('jungle_midgame').liveData!;
+  const wwThreat = {
+    ...computeThreatAnalysis(wwScenario, patchService),
+    adThreatPct: 72,
+    apThreatPct: 28,
+    needsAntiHeal: false,
+  };
+  const wwNotes: DecisionNote[] = [];
+  const wwRoute = computeBuildRoute(wwScenario, patchService, 'JUNGLE', wwThreat, null, { decisionNotesOut: wwNotes });
+  assert.ok(
+    wwRoute.some((s) => s.itemId === 6333),
+    'Melee AD bruiser Warwick should still receive Death Dance (6333) vs 72% AD',
+  );
+});
+
+test('Skill order preserves real 2-point Lv 3 patterns (GP Q-E-Q-W) and adapts runes/starters per 1v1 matchup', () => {
+  // 1. Preserve OP.GG exact early order (no flattening to Q-E-W!)
+  const opggGpOrder: Array<'Q' | 'W' | 'E' | 'R'> = [
+    'Q', 'E', 'Q', 'W', 'Q', 'R', 'Q', 'E', 'Q', 'E', 'R', 'E', 'E', 'W', 'W',
+  ];
+  const gpPlan = buildSkillOrderPlan('Gangplank', 'TOP', 2, { Q: { abilityLevel: 1 }, E: { abilityLevel: 1 }, W: { abilityLevel: 0 }, R: { abilityLevel: 0 } }, undefined, ['Q', 'E'], opggGpOrder);
+  assert.equal(gpPlan.levels1to18[2].key, 'Q', 'Level 3 must recommend second point in Q (Q-E-Q-W)');
+  assert.equal(gpPlan.levels1to18[3].key, 'W', 'Level 4 must unlock W after Q-E-Q');
+
+  // 2. Curated matchup override: GP vs Darius (Q-E-Q-W) and Malphite vs Tryndamere (W/E max)
+  const gpVsDarius = buildSkillOrderPlan('Gangplank', 'TOP', 0, undefined, undefined, undefined, undefined, 'Darius', classifyLaneOpponentArchetype('Darius', patchService));
+  assert.equal(gpVsDarius.levels1to18[2].key, 'Q');
+  assert.ok(gpVsDarius.matchupNote && gpVsDarius.matchupNote.length > 5);
+
+  const malphVsTrynd = buildSkillOrderPlan('Malphite', 'TOP', 0, undefined, undefined, undefined, undefined, 'Tryndamere', classifyLaneOpponentArchetype('Tryndamere', patchService));
+  assert.equal(malphVsTrynd.maxOrder[1], 'W', 'Malphite vs AD melee Tryndamere should max W first');
+
+  // 3. Rune & starter 1v1 adaptation: Bone Plating (8473) -> Second Wind (8444) + Doran's Shield vs Ranged Poke (Teemo)
+  const ornnVsTeemo = buildChampionRuneAndItemSetup(
+    {
+      championName: 'Ornn',
+      role: 'TOP',
+      enemyHasHighHeal: false,
+      enemyHeavyCc: false,
+      enemyHeavyAp: false,
+      enemyHeavyAd: false,
+      opggBuild: {
+        championName: 'Ornn',
+        role: 'TOP',
+        source: 'opgg',
+        fetchedAt: new Date().toISOString(),
+        starterIds: [1055, 2003],
+        bootsId: 3047,
+        coreItemIds: [3068, 3075],
+        fourthItemIds: [],
+        fifthItemIds: [],
+        runePage: {
+          primaryStyleId: 8400,
+          subStyleId: 8300,
+          selectedPerkIds: [8437, 8446, 8473, 8451, 8304, 8345, 5007, 5001, 5001],
+        },
+        skillOrder: [],
+        summonerSpellIds: [4, 12],
+        weakCounters: [],
+      },
+      opponentChampion: 'Teemo',
+      opponentArchetype: classifyLaneOpponentArchetype('Teemo', patchService),
+    },
+    patchService,
+  );
+  assert.ok(ornnVsTeemo.runePage.selectedPerkIds.includes(8444), 'Expected Second Wind (8444) vs Teemo poke');
+  assert.equal(ornnVsTeemo.runePage.selectedPerkIds.includes(8473), false, 'Bone Plating (8473) must be swapped out vs Teemo poke');
+  assert.ok(ornnVsTeemo.buildPlan.starterIds.includes(1054), 'Expected Doran Shield (1054) vs Teemo poke');
+  assert.ok(ornnVsTeemo.decisionNotes && ornnVsTeemo.decisionNotes.some((n) => n.includes('8444')));
+
+  // 4. Winrate-weighted variant selector ignores 5-game fluke over 500-game solid variant
+  const picked = pickBestVariantByWinrate(
+    [
+      { ids: [1111], win: 5, play: 5 },     // 100% WR, tiny sample
+      { ids: [2222], win: 250, play: 500 }, // 50% WR, solid sample
+      { ids: [3333], win: 270, play: 500 }, // 54% WR, solid sample -> winner!
+    ],
+    {},
+    80,
+  );
+  assert.deepEqual(picked?.ids, [3333]);
+});
+
+test('computeDynamicTacticalEvents detects Fog-of-War jungler CS jump, overextension, and rival Lv 6 spike', () => {
+  const baseLive = getDemoScenario('top_earlygame').liveData!;
+  const live: LiveGameData = JSON.parse(JSON.stringify(baseLive)) as LiveGameData;
+  live.gameData.gameTime = 380;
+
+  const activeName = live.activePlayer.riotIdGameName || live.activePlayer.summonerName;
+  const me = live.allPlayers.find((p) => p.riotIdGameName === activeName || p.summonerName === live.activePlayer.summonerName)!;
+  me.level = 5;
+  me.scores.creepScore = 48;
+  live.activePlayer.championStats.currentHealth = 350;
+  live.activePlayer.championStats.maxHealth = 1000;
+  live.activePlayer.championStats.resourceValue = 80;
+  live.activePlayer.championStats.resourceMax = 600;
+
+  const enemies = live.allPlayers.filter((p) => p.team !== me.team);
+  const eRoles = resolveTeamRoles(enemies, patchService);
+  const eJgl = enemies.find((p) => eRoles.get(p) === 'JUNGLE')!;
+  const eTop = enemies.find((p) => eRoles.get(p) === 'TOP')!;
+  eJgl.isDead = false;
+  eJgl.scores.creepScore = 16;
+  eTop.level = 5;
+
+  const tracker: LiveTrackerContext = {
+    telemetry: {
+      championName: me.championName,
+      lastGameTimeSec: 370,
+      myCsSamples: [{ t: 370, cs: 42, hpRatio: 0.8, manaRatio: 0.7 }],
+      enemySnapshots: {
+        [eJgl.championName.toLowerCase().replace(/[^a-z0-9]/g, '')]: {
+          championName: eJgl.championName,
+          role: 'JUNGLE',
+          lastCs: 16,
+          lastCsChangedAt: 320,
+          lastItemGold: 0,
+          lastItemChangedAt: 320,
+          lastLevel: 5,
+          wasDead: false,
+        },
+        [eTop.championName.toLowerCase().replace(/[^a-z0-9]/g, '')]: {
+          championName: eTop.championName,
+          role: 'TOP',
+          lastCs: 40,
+          lastCsChangedAt: 365,
+          lastItemGold: 0,
+          lastItemChangedAt: 300,
+          lastLevel: 5,
+          wasDead: false,
+        },
+      },
+      myPrevLevel: 5,
+      rivalPrevLevel: 5,
+      lastSpottedJglAt: 280,
+      lastSpottedJglCs: 12,
+      firedEventCooldowns: {},
+    },
+  };
+
+  // Tick 1: Enemy jungler still missing in fog (CS unchanged 16) + fast push (+6 CS in 10s) + low HP/mana -> OVEREXTENDED
+  const gankRisk = {
+    applicable: true,
+    level: 'MEDIUM' as const,
+    scorePct: 50,
+    enemyJunglerName: eJgl.championName,
+    enemyJunglerIconUrl: null,
+    enemyJunglerDead: false,
+    enemyJunglerRespawnSec: 0,
+    headline: '',
+    actionTip: '',
+    reasons: [],
+    voiceWarning: null,
+  };
+  const basePlan = {
+    shouldBackNow: false,
+    backReasonShort: '',
+    flowSteps: [],
+    visualRouteTitle: '',
+    visualRouteType: 'combos' as const,
+    goalBanner: { leftBadge: '', leftText: '', rightBadge: '', tone: 'ok' as const },
+    voiceCue: '',
+  };
+  const laneDeltas = computeLanePowerDeltas(live, patchService, 'TOP');
+
+  const eventsOverext = computeDynamicTacticalEvents({
+    liveData: live,
+    me,
+    myRole: 'TOP',
+    laneDeltas,
+    gankRisk,
+    objectiveTimers: [],
+    tacticalPlan: basePlan,
+    patchService,
+    tracker,
+  });
+  assert.ok(eventsOverext.some((e) => e.category === 'OVEREXTENDED'), 'Expected OVEREXTENDED on +6 CS in 10s with low HP/mana and missing JG');
+
+  // Tick 2: Enemy jungler jumps CS (16 -> 20) in fog + rival hits Lv 6 -> JUNGLER_SPOTTED & LEVEL_SPIKE_RIVAL
+  live.gameData.gameTime = 381;
+  eJgl.scores.creepScore = 20;
+  eTop.level = 6;
+  const events1 = computeDynamicTacticalEvents({
+    liveData: live,
+    me,
+    myRole: 'TOP',
+    laneDeltas,
+    gankRisk,
+    objectiveTimers: [],
+    tacticalPlan: basePlan,
+    patchService,
+    tracker,
+  });
+
+  assert.ok(events1.some((e) => e.category === 'JUNGLER_SPOTTED'), 'Expected JUNGLER_SPOTTED on CS jump 16->20');
+  assert.ok(events1.some((e) => e.category === 'LEVEL_SPIKE_RIVAL'), 'Expected LEVEL_SPIKE_RIVAL on rival hitting Lv 6');
+
+  // Tick 3: Next tick right after must respect cooldowns (no duplicate spam!)
+  live.gameData.gameTime = 383;
+  const events2 = computeDynamicTacticalEvents({
+    liveData: live,
+    me,
+    myRole: 'TOP',
+    laneDeltas,
+    gankRisk,
+    objectiveTimers: [],
+    tacticalPlan: basePlan,
+    patchService,
+    tracker,
+  });
+  assert.equal(events2.length, 0, 'Repeated tick inside cooldown must emit zero duplicate Rally voice events');
 });
 
 

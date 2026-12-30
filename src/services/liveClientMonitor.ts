@@ -99,6 +99,7 @@ export class LiveClientMonitorService extends EventEmitter {
       this.prevTrackHealth = 0;
       this.prevTrackCs = 0;
       this.lastCycleResetGameTimeSec = -999;
+      this.trackerContext.telemetry = undefined;
       return;
     }
 
@@ -142,6 +143,17 @@ export class LiveClientMonitorService extends EventEmitter {
       this.prevTrackHealth = currentHealth;
       this.prevTrackCs = currentCs;
       this.lastCycleResetGameTimeSec = -999;
+      this.trackerContext.telemetry = {
+        championName: champ,
+        lastGameTimeSec: gameTime,
+        myCsSamples: [],
+        enemySnapshots: {},
+        myPrevLevel: me.level,
+        rivalPrevLevel: 0,
+        lastSpottedJglAt: -999,
+        lastSpottedJglCs: 0,
+        firedEventCooldowns: {},
+      };
       return;
     }
 
@@ -195,6 +207,32 @@ export class LiveClientMonitorService extends EventEmitter {
     this.prevWasDeadForReset = Boolean(me.isDead);
     this.prevTrackHealth = currentHealth;
     this.prevTrackCs = currentCs;
+
+    // Update rolling ~30s telemetry for event-driven Rally Spotter voice/radar
+    if (!this.trackerContext.telemetry || this.trackerContext.telemetry.championName !== champ) {
+      this.trackerContext.telemetry = {
+        championName: champ,
+        lastGameTimeSec: gameTime,
+        myCsSamples: [],
+        enemySnapshots: {},
+        myPrevLevel: me.level,
+        rivalPrevLevel: 0,
+        lastSpottedJglAt: -999,
+        lastSpottedJglCs: 0,
+        firedEventCooldowns: {},
+      };
+    }
+    const tel = this.trackerContext.telemetry;
+    const hpRatio = maxHealth > 0 ? currentHealth / maxHealth : 1;
+    const manaRatio = resourceMax > 0 ? resourceValue / resourceMax : 1;
+    const lastSample = tel.myCsSamples[tel.myCsSamples.length - 1];
+    if (!lastSample || gameTime - lastSample.t >= 0.7 || currentCs !== lastSample.cs) {
+      tel.myCsSamples.push({ t: gameTime, cs: currentCs, hpRatio, manaRatio });
+      while (tel.myCsSamples.length > 45 || (tel.myCsSamples.length > 1 && gameTime - tel.myCsSamples[0].t > 32)) {
+        tel.myCsSamples.shift();
+      }
+    }
+    tel.lastGameTimeSec = gameTime;
   }
 
   private trackSkillHistory(data: LiveGameData | null): void {

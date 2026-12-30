@@ -10,6 +10,7 @@ let homeData = null;
 let selectedHomeRole = localStorage.getItem('lol_copiloto_home_role') || 'ALL';
 let selectedCsFilter = 'ALL';
 let lastSelectedCsChamp = '';
+const spokenTacticalEventIds = new Set();
 let lastHomeSummoner = null;
 
 // --- Strict Single-Channel Sequential Audio Queue (NEVER overlaps) ---
@@ -527,6 +528,7 @@ function reconcilePersistentOrders(state) {
     postPurchaseBackSuppressUntil = 0;
     lastGankVoiceAt = 0;
     prevGankLevel = 'LOW';
+    spokenTacticalEventIds.clear();
     return;
   }
 
@@ -539,6 +541,7 @@ function reconcilePersistentOrders(state) {
     postPurchaseBackSuppressUntil = 0;
     lastGankVoiceAt = 0;
     prevGankLevel = 'LOW';
+    spokenTacticalEventIds.clear();
   }
 
   // Detect shop purchase client-side so back reminders abort instantly!
@@ -570,12 +573,12 @@ function reconcilePersistentOrders(state) {
     desiredKeys.add(key);
     const sig = `${snapshot.myChampion}:${sp.recommendNowLevel}:${sp.recommendNowKey}:${Boolean(sp.adaptedFromMistake)}`;
     const text = sp.adaptedFromMistake
-      ? `Ruta corregida. En nivel ${sp.recommendNowLevel}, sube tu ${sp.recommendNowKey}.`
-      : `Nivel ${sp.recommendNowLevel}, sube tu ${sp.recommendNowKey}.`;
-    upsertOrder({ key, sig, text, priority: 90, repeatEveryMs: 15000 });
+      ? `Ruta corregida, sube tu ${sp.recommendNowKey}.`
+      : `Sube tu ${sp.recommendNowKey}.`;
+    upsertOrder({ key, sig, text, priority: 90, repeatEveryMs: 18000 });
   }
 
-  // 2. Back timing reminder (stable signature; suppressed right after buying in shop!)
+  // 2. Back timing reminder (shorter Rally Spotter phrasing, calmer repeat interval)
   if (
     !snapshot.myIsDead &&
     Date.now() >= postPurchaseBackSuppressUntil &&
@@ -586,12 +589,12 @@ function reconcilePersistentOrders(state) {
     const topBuy = (snapshot.candidateItems || []).find((c) => c.canAffordNow) || snapshot.candidateItems?.[0];
     const sig = `${snapshot.myChampion}:back:${topBuy?.itemId ?? 0}`;
     const text = topBuy
-      ? `Buen momento de backear con ${snapshot.currentGold} de oro, compra ${topBuy.name}.`
+      ? `Backea y compra ${topBuy.name}.`
       : snapshot.tacticalPlan.voiceCue;
-    upsertOrder({ key, sig, text, priority: 70, repeatEveryMs: 25000 });
+    upsertOrder({ key, sig, text, priority: 70, repeatEveryMs: 35000 });
   }
 
-  // 3. Danger 1v2 / Most dangerous enemy alerts (adapts once T1 falls or post-14m!)
+  // 3. Danger 1v2 / Most dangerous enemy alerts (concise, calmer repeat every 90s)
   for (const lane of snapshot.laneDeltas || []) {
     if (lane.status === 'DANGER_1V2') {
       const key = `danger_1v2_${lane.role}`;
@@ -604,10 +607,26 @@ function reconcilePersistentOrders(state) {
       );
       const sig = `${snapshot.myChampion}:danger:${lane.role}:${lane.enemyChampion}:${laneOpen ? 'open' : 'lane'}`;
       const text = laneOpen
-        ? `Cuidado con ${lane.enemyChampion}, es el más peligroso del rival. Es posible que esté acompañado.`
-        : `Cuidado en ${lane.role}, ${lane.enemyChampion} lleva mucha ventaja, evita pelear uno contra dos.`;
-      upsertOrder({ key, sig, text, priority: 55, repeatEveryMs: 45000 });
+        ? `Cuidado con ${lane.enemyChampion}, posible emboscada.`
+        : `Ojo en ${lane.role}, ${lane.enemyChampion} lleva ventaja.`;
+      upsertOrder({ key, sig, text, priority: 55, repeatEveryMs: 90000 });
     }
+  }
+
+  // 4. Event-driven Rally Spotter voice callouts (speaks once per state transition, never loops!)
+  for (const ev of snapshot.tacticalVoiceEvents || []) {
+    const dedupId = `${ev.id}@${Math.floor((ev.gameTimeSec || 0) / Math.max(15, ev.cooldownSec || 35))}`;
+    if (spokenTacticalEventIds.has(dedupId)) continue;
+    spokenTacticalEventIds.add(dedupId);
+    if (spokenTacticalEventIds.size > 120) {
+      const first = spokenTacticalEventIds.values().next().value;
+      if (first) spokenTacticalEventIds.delete(first);
+    }
+    enqueueAudio({
+      key: `tactical_${ev.category}_${ev.id}`,
+      text: ev.text,
+      priority: ev.priority || 82,
+    });
   }
 
   // 4. High gank risk one-shot alert for laners (90s cooldown, re-arms when risk drops to LOW)

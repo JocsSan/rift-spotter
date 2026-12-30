@@ -1,5 +1,5 @@
 import { getMetaChampion, getMetaChampionsForRole, META_CHAMPIONS } from '../data/metaChampionStats.js';
-import type { OpggChampionBuild, OpggMetaService } from '../services/opggMetaService.js';
+import type { OpggChampionBuild, OpggMatchupGuide, OpggMetaService } from '../services/opggMetaService.js';
 import type { PatchSyncService } from '../services/patchSync.js';
 import type { PlayerStatsSyncService } from '../services/playerStatsSync.js';
 import {
@@ -19,6 +19,7 @@ import type {
   CopilotAdviceOption,
   CopilotAdviceResponse,
   DangerAlertCard,
+  DecisionNote,
   DraftFactorBreakdown,
   DraftRecommendation,
   DraftSuggestionEntry,
@@ -45,12 +46,14 @@ import type {
   SkillOrderPlan,
   TacticalComboCard,
   TacticalFlowStep,
+  TacticalVoiceEvent,
   ThreatAnalysis,
   TowerStateSummary,
   UserProfile,
 } from '../types/lol.js';
 import {
   buildChampionRuneAndItemSetup,
+  classifyLaneOpponentArchetype,
   getOrderedChampionBuildPlan,
   recommendSupportQuestEvolution,
 } from './runeAndBuildBuilder.js';
@@ -799,12 +802,37 @@ function computeRemainingCombineCost(
   return Math.max(0, item.goldTotal - discount);
 }
 
+const RANGED_MARKSMAN_KEYS = new Set([
+  'jhin', 'jinx', 'caitlyn', 'twitch', 'ashe', 'kaisa', 'vayne', 'xayah',
+  'tristana', 'sivir', 'draven', 'aphelios', 'lucian', 'missfortune', 'ezreal',
+  'smolder', 'zeri', 'kogmaw', 'varus', 'kalista', 'corki', 'kindred', 'graves',
+  'akshan', 'quinn', 'senna',
+]);
+const MELEE_BOT_EXCEPTIONS = new Set(['yasuo', 'yone', 'nilah', 'irelia', 'mordekaiser']);
+
+export function isRangedCritCarry(
+  championName: string,
+  myRole: Role,
+  isCritBuild: boolean,
+): boolean {
+  const k = normKey(championName);
+  if (MELEE_BOT_EXCEPTIONS.has(k)) return false;
+  if (RANGED_MARKSMAN_KEYS.has(k)) return true;
+  if (myRole === 'BOTTOM' && isCritBuild) return true;
+  return false;
+}
+
 export function computeBuildRoute(
   liveData: LiveGameData,
   patchService: PatchSyncService,
   myRole: Role,
   threatAnalysis: ThreatAnalysis,
   opggBuild?: OpggChampionBuild | null,
+  opts?: {
+    opponentChampion?: string;
+    opggMatchup?: OpggMatchupGuide | null;
+    decisionNotesOut?: DecisionNote[];
+  },
 ): BuildRouteStep[] {
   const me = findActivePlayer(liveData);
   const nonTrinketItems = getOwnedBuildItems(me, patchService);
@@ -832,6 +860,11 @@ export function computeBuildRoute(
       enemyHeavyAd: threatAnalysis.adThreatPct >= 58,
       enemyHasShields: threatAnalysis.needsAntiShield,
       opggBuild,
+      opggMatchup: opts?.opggMatchup,
+      opponentChampion: opts?.opponentChampion,
+      opponentArchetype: opts?.opponentChampion
+        ? classifyLaneOpponentArchetype(opts.opponentChampion, patchService)
+        : undefined,
       ownedItemIds: ownedCompletedIds,
     },
     patchService,
@@ -850,6 +883,11 @@ export function computeBuildRoute(
     myRole === 'BOTTOM' ||
     Array.from(ownedIds).some((id) => CRIT_ITEM_IDS.has(id)) ||
     plan.coreRouteIds.slice(0, 3).some((id) => CRIT_ITEM_IDS.has(id));
+  const isRangedAdc = isRangedCritCarry(me.championName, myRole, isCritBuild);
+  const isSnowballing =
+    me.scores.kills - me.scores.deaths >= 3 || (me.scores.kills >= 5 && me.scores.deaths <= 2);
+  const isStruggling = me.scores.deaths >= 4 && me.scores.deaths >= me.scores.kills + 2;
+  const decisionNotes = opts?.decisionNotesOut;
 
   // Steer route from mid-tier components the player ALREADY bought (e.g. Executioner's 3123, Sheen 3057, Hexdrinker 3155)
   const steeredFromComponents: number[] = [];
@@ -1005,11 +1043,63 @@ export function computeBuildRoute(
   }
   if (!isSupport && threatAnalysis.apThreatPct >= 56 && !topFive().some((id) => patchService.getItemById(id)?.isMagicResist)) {
     const mrId = isTank ? 4401 : isAp ? 3102 : hasMutualExclusivityConflict(3156, ownedIds, patchService) ? 3139 : 3156;
-    injectReactiveItem(mrId, '🛡️ ANTI-AP', antiApWhy, 2);
+    const mrSlot = isRangedAdc && isSnowballing ? (adcExtraBootSlot ? 4 : 3) : 2;
+    injectReactiveItem(mrId, '🛡️ ANTI-AP', antiApWhy, mrSlot);
+    decisionNotes?.push({
+      kind: 'BUILD',
+      title: `Anti-AP (${patchService.getItemById(mrId)?.name ?? mrId})`,
+      detail:
+        isRangedAdc && isSnowballing
+          ? `${me.championName} va ${me.scores.kills}/${me.scores.deaths} (snowball): se protegen los 3 ítems core y se mueve defensa AP a slot ${mrSlot + 1}.`
+          : `Amenaza mágica rival en ${threatAnalysis.apThreatPct}%: ${antiApWhy}`,
+      metrics: { itemId: mrId, apThreatPct: threatAnalysis.apThreatPct, slot: mrSlot + 1, isSnowballing },
+    });
   }
   if (!isSupport && threatAnalysis.adThreatPct >= 62 && !topFive().some((id) => patchService.getItemById(id)?.isArmor)) {
-    const armorId = isTank ? 3075 : isAp ? 3157 : 6333;
-    injectReactiveItem(armorId, '🛡️ ANTI-AD', antiAdWhy, 2);
+    let armorId: number;
+    let armorSlot: number;
+    if (isTank) {
+      armorId = 3075;
+      armorSlot = 2;
+    } else if (isAp) {
+      armorId = 3157;
+      armorSlot = isSnowballing ? 3 : 2;
+    } else if (isRangedAdc) {
+      // NEVER inject Death's Dance (6333) on ranged crit carries (nerfed to 10% dmg delay & 0% crit!)
+      const shieldbowOk =
+        !isSnowballing &&
+        !ownedIds.has(3156) &&
+        patchService.isValidItemId(6673) &&
+        !hasMutualExclusivityConflict(6673, ownedIds, patchService);
+      armorId = shieldbowOk ? 6673 : 3026;
+      armorSlot = isStruggling ? 2 : adcExtraBootSlot && isSnowballing ? 4 : 3;
+      decisionNotes?.push({
+        kind: 'BUILD',
+        title: `Protección ADC (${patchService.getItemById(armorId)?.name ?? armorId})`,
+        detail: isSnowballing
+          ? `${me.championName} (ADC Crítico) va ${me.scores.kills}/${me.scores.deaths} (snowball): se protegen los 3 ítems core; ${patchService.getItemById(armorId)?.name ?? armorId} (${armorId}) va en slot ${armorSlot + 1} en vez de Danza de la Muerte (6333, nerf 10% en rango y 0% crítico).`
+          : `${me.championName} (ADC Crítico) ante ${threatAnalysis.adThreatPct}% AD rival: usa ${patchService.getItemById(armorId)?.name ?? armorId} (${armorId}) en slot ${armorSlot + 1} en vez de Danza de la Muerte (6333).`,
+        metrics: {
+          itemId: armorId,
+          adThreatPct: threatAnalysis.adThreatPct,
+          slot: armorSlot + 1,
+          kills: me.scores.kills,
+          deaths: me.scores.deaths,
+          isSnowballing,
+          isRangedAdc: true,
+        },
+      });
+    } else {
+      armorId = 6333;
+      armorSlot = isSnowballing ? 3 : 2;
+      decisionNotes?.push({
+        kind: 'BUILD',
+        title: `Anti-AD Melee (${patchService.getItemById(armorId)?.name ?? armorId})`,
+        detail: `Amenaza física rival en ${threatAnalysis.adThreatPct}%: Danza de la Muerte (${armorId}) en slot ${armorSlot + 1} para campeón cuerpo a cuerpo.`,
+        metrics: { itemId: armorId, adThreatPct: threatAnalysis.adThreatPct, slot: armorSlot + 1, isSnowballing },
+      });
+    }
+    injectReactiveItem(armorId, '🛡️ ANTI-AD', antiAdWhy, armorSlot);
   }
   if (
     !isSupport &&
@@ -1030,21 +1120,33 @@ export function computeBuildRoute(
     if (dynamicTagById.has(id)) continue;
     const item = patchService.getItemById(id);
     if (!item) continue;
+    let tag: string | null = null;
+    let reason = '';
     if (threatAnalysis.needsAntiHeal && item.isAntiHeal) {
-      dynamicTagById.set(id, '🩸 ANTI-CURA');
-      compReasonById.set(id, antiHealWhy);
+      tag = '🩸 ANTI-CURA';
+      reason = antiHealWhy;
     } else if (!isSupport && threatAnalysis.needsArmorPen && !isAp && item.isArmorPen) {
-      dynamicTagById.set(id, '🗡️ ANTI-TANQUE');
-      compReasonById.set(id, antiArmorWhy);
+      tag = '🗡️ ANTI-TANQUE';
+      reason = antiArmorWhy;
     } else if (!isSupport && threatAnalysis.needsMagicPen && isAp && item.isMagicPen) {
-      dynamicTagById.set(id, '🔮 PEN. MÁGICA');
-      compReasonById.set(id, antiMrWhy);
+      tag = '🔮 PEN. MÁGICA';
+      reason = antiMrWhy;
     } else if (!isSupport && threatAnalysis.apThreatPct >= 52 && item.isMagicResist) {
-      dynamicTagById.set(id, '🛡️ ANTI-AP');
-      compReasonById.set(id, antiApWhy);
+      tag = '🛡️ ANTI-AP';
+      reason = antiApWhy;
     } else if (!isSupport && threatAnalysis.adThreatPct >= 58 && item.isArmor) {
-      dynamicTagById.set(id, '🛡️ ANTI-AD');
-      compReasonById.set(id, antiAdWhy);
+      tag = '🛡️ ANTI-AD';
+      reason = antiAdWhy;
+    }
+    if (tag) {
+      dynamicTagById.set(id, tag);
+      compReasonById.set(id, reason);
+      decisionNotes?.push({
+        kind: 'BUILD',
+        title: `${tag} (${item.name})`,
+        detail: reason,
+        metrics: { itemId: id },
+      });
     }
   }
 
@@ -1870,8 +1972,8 @@ export function computeBuildAlternatives(params: {
         ? [3143, 3075, 6665]
         : isAp
           ? [3157, 3102]
-          : isCritBuild
-            ? [3026, 6673, 6333]
+          : isCritBuild || isRangedCritCarry(me.championName, myRole, isCritBuild)
+            ? [3026, 6673, 3072]
             : [6333, 3026, 3053];
   for (const cid of survivalPool) {
     const before = alts.length;
@@ -3437,6 +3539,241 @@ export function computeLobbyScouting(
   });
 }
 
+export function computeDynamicTacticalEvents(params: {
+  liveData: LiveGameData;
+  me: LivePlayer;
+  myRole: Role;
+  laneDeltas: LanePowerDelta[];
+  gankRisk: GankRiskAssessment;
+  objectiveTimers: ObjectiveTimerEntry[];
+  tacticalPlan: GlanceableTacticalPlan;
+  patchService: PatchSyncService;
+  tracker: LiveTrackerContext;
+}): TacticalVoiceEvent[] {
+  const { liveData, me, myRole, laneDeltas, gankRisk, objectiveTimers, tacticalPlan, patchService, tracker } = params;
+  const gameTimeSec = Math.max(1, Math.floor(liveData.gameData.gameTime));
+  const events: TacticalVoiceEvent[] = [];
+
+  if (!tracker.telemetry || tracker.telemetry.championName !== me.championName) {
+    tracker.telemetry = {
+      championName: me.championName,
+      lastGameTimeSec: gameTimeSec,
+      myCsSamples: [],
+      enemySnapshots: {},
+      myPrevLevel: me.level,
+      rivalPrevLevel: 0,
+      lastSpottedJglAt: -999,
+      lastSpottedJglCs: 0,
+      firedEventCooldowns: {},
+    };
+  }
+  const tel = tracker.telemetry;
+
+  const canFire = (key: string, cooldownSec: number): boolean => {
+    const last = tel.firedEventCooldowns[key] ?? -999;
+    return gameTimeSec - last >= cooldownSec;
+  };
+  const emitEvent = (ev: Omit<TacticalVoiceEvent, 'gameTimeSec'>) => {
+    if (!canFire(ev.id, ev.cooldownSec)) return;
+    tel.firedEventCooldowns[ev.id] = gameTimeSec;
+    events.push({ ...ev, gameTimeSec });
+  };
+
+  const enemies = liveData.allPlayers.filter((p) => p.team !== me.team);
+  const enemyRoles = resolveTeamRoles(enemies, patchService);
+  const enemyJgl = enemies.find((p) => enemyRoles.get(p) === 'JUNGLE') ?? null;
+  const enemyMid = enemies.find((p) => enemyRoles.get(p) === 'MIDDLE') ?? null;
+  const myLaneDelta = laneDeltas.find((l) => l.role === myRole) ?? null;
+  const rivalPlayer = myLaneDelta
+    ? enemies.find((p) => p.championName === myLaneDelta.enemyChampion) ?? null
+    : null;
+
+  // Inspect enemy CS / item / level deltas (Fog-of-War reveal pings!)
+  for (const e of enemies) {
+    const k = normKey(e.championName);
+    const eRole = enemyRoles.get(e) ?? 'UNKNOWN';
+    const eCs = e.scores.creepScore;
+    const eGold = getPlayerItemGold(e, patchService);
+    const prev = tel.enemySnapshots[k];
+
+    if (!prev) {
+      tel.enemySnapshots[k] = {
+        championName: e.championName,
+        role: eRole,
+        lastCs: eCs,
+        lastCsChangedAt: gameTimeSec,
+        lastItemGold: eGold,
+        lastItemChangedAt: gameTimeSec,
+        lastLevel: e.level,
+        wasDead: Boolean(e.isDead),
+      };
+      continue;
+    }
+
+    // 1. JUNGLER_SPOTTED via Fog-of-War CS jump (>= 2 CS)
+    if (enemyJgl && e === enemyJgl && !e.isDead && !me.isDead && eCs - prev.lastCs >= 2 && gameTimeSec >= 100) {
+      const camps = Math.max(1, Math.round(eCs / 4));
+      tel.lastSpottedJglAt = gameTimeSec;
+      tel.lastSpottedJglCs = eCs;
+      const reasonMsg = `${e.championName} CS saltó ${prev.lastCs} → ${eCs} (~${camps} campos)`;
+      gankRisk.reasons = [`👁️ ${e.championName} asomó en visión (${eCs} CS)`, ...gankRisk.reasons].slice(0, 3);
+      emitEvent({
+        id: `jgl_spot_${k}`,
+        category: 'JUNGLER_SPOTTED',
+        priority: 88,
+        text: `Ojo, ${e.championName} pisó visión, ${camps} campos.`,
+        reason: reasonMsg,
+        cooldownSec: 35,
+      });
+    }
+
+    if (eCs !== prev.lastCs) {
+      prev.lastCs = eCs;
+      prev.lastCsChangedAt = gameTimeSec;
+    }
+    if (eGold !== prev.lastItemGold) {
+      prev.lastItemGold = eGold;
+      prev.lastItemChangedAt = gameTimeSec;
+    }
+    prev.lastLevel = e.level;
+    prev.wasDead = Boolean(e.isDead);
+    prev.role = eRole;
+  }
+
+  // 2. OVEREXTENDED: fast wave push (+5 CS in 14s) + low HP/mana + missing enemy jungler
+  if (myRole !== 'JUNGLE' && !me.isDead && gameTimeSec >= 165) {
+    const stats = liveData.activePlayer.championStats;
+    const maxHp = Math.max(1, stats?.maxHealth ?? 1);
+    const hpRatio = (stats?.currentHealth ?? maxHp) / maxHp;
+    const maxRes = Math.max(0, stats?.resourceMax ?? 0);
+    const manaRatio = maxRes > 0 ? (stats?.resourceValue ?? maxRes) / maxRes : 1;
+    const sampleWindow = tel.myCsSamples.filter((s) => gameTimeSec - s.t <= 14);
+    const oldest = sampleWindow[0];
+    const csGained = oldest ? me.scores.creepScore - oldest.cs : 0;
+    const lowResources = hpRatio < 0.48 || (maxRes > 0 && manaRatio < 0.22);
+    const jglMissing = Boolean(
+      enemyJgl &&
+        !enemyJgl.isDead &&
+        !gankRisk.reasons.some((r) => r.includes('lado opuesto')) &&
+        gameTimeSec - tel.lastSpottedJglAt >= 35,
+    );
+
+    if (csGained >= 5 && lowResources && jglMissing) {
+      gankRisk.scorePct = Math.min(95, gankRisk.scorePct + 12);
+      gankRisk.level = gankRisk.scorePct >= 68 ? 'HIGH' : gankRisk.scorePct >= 42 ? 'MEDIUM' : 'LOW';
+      emitEvent({
+        id: `overext_${myRole}`,
+        category: 'OVEREXTENDED',
+        priority: 86,
+        text: 'Empujaste sin recursos, retrocede y cubre río.',
+        reason: `+${csGained} CS en ≤14s con ${Math.round(hpRatio * 100)}% HP / ${Math.round(manaRatio * 100)}% maná y JG sin rastro.`,
+        cooldownSec: 55,
+      });
+    }
+  }
+
+  // 3 & 4. LEVEL_SPIKE_RIVAL / LEVEL_SPIKE_ME (Lv 2, 3, 6)
+  if (myRole !== 'JUNGLE' && rivalPlayer && !me.isDead) {
+    const spikeLevels = new Set([2, 3, 6]);
+    const rivalPrev = tel.rivalPrevLevel > 0 ? tel.rivalPrevLevel : rivalPlayer.level;
+    const myPrev = tel.myPrevLevel > 0 ? tel.myPrevLevel : me.level;
+
+    if (rivalPlayer.level > rivalPrev && spikeLevels.has(rivalPlayer.level) && me.level < rivalPlayer.level) {
+      emitEvent({
+        id: `spike_rival_${rivalPlayer.level}`,
+        category: 'LEVEL_SPIKE_RIVAL',
+        priority: 84,
+        text: `${rivalPlayer.championName} subió al ${rivalPlayer.level}, respeta rango.`,
+        reason: `${rivalPlayer.championName} alcanzó Nv ${rivalPlayer.level} mientras tú estás Nv ${me.level}.`,
+        cooldownSec: 45,
+      });
+    } else if (me.level > myPrev && spikeLevels.has(me.level) && me.level > rivalPlayer.level) {
+      emitEvent({
+        id: `spike_me_${me.level}`,
+        category: 'LEVEL_SPIKE_ME',
+        priority: 76,
+        text: `Sacas nivel ${me.level} a ${rivalPlayer.championName}, busca tradeo.`,
+        reason: `Ventaja de pico Nv ${me.level} vs Nv ${rivalPlayer.level} (${rivalPlayer.championName}).`,
+        cooldownSec: 45,
+      });
+    }
+    tel.rivalPrevLevel = rivalPlayer.level;
+  }
+  tel.myPrevLevel = me.level;
+
+  // 5. ENEMY_MIA (Mid enemy alive with >= 15 CS and frozen CS >= 24s)
+  if (
+    (myRole === 'TOP' || myRole === 'BOTTOM' || myRole === 'UTILITY') &&
+    !me.isDead &&
+    enemyMid &&
+    !enemyMid.isDead &&
+    gameTimeSec >= 210 &&
+    gameTimeSec <= 960
+  ) {
+    const midSnap = tel.enemySnapshots[normKey(enemyMid.championName)];
+    if (midSnap && midSnap.lastCs >= 15 && gameTimeSec - midSnap.lastCsChangedAt >= 24) {
+      const missingSec = Math.round(gameTimeSec - midSnap.lastCsChangedAt);
+      emitEvent({
+        id: `mia_mid_${normKey(enemyMid.championName)}`,
+        category: 'ENEMY_MIA',
+        priority: 74,
+        text: 'Mid rival desaparecido, vigila río.',
+        reason: `${enemyMid.championName} (Mid) vivo sin sumar CS por ${missingSec}s (último: ${midSnap.lastCs} CS).`,
+        cooldownSec: 60,
+      });
+    }
+  }
+
+  // 6. OBJECTIVE_SETUP (Dragon / Voidgrubs / Herald in 30..50s with >= 900g unspent)
+  const currentGold = Math.floor(liveData.activePlayer.currentGold);
+  if (!me.isDead && currentGold >= 900) {
+    const upcoming = objectiveTimers.find(
+      (t) =>
+        (t.id === 'dragon' || t.id === 'grubs' || t.id === 'herald' || t.id === 'baron') &&
+        t.remainingSec >= 30 &&
+        t.remainingSec <= 50,
+    );
+    if (upcoming) {
+      emitEvent({
+        id: `obj_setup_${upcoming.id}_${Math.floor(gameTimeSec / 180)}`,
+        category: 'OBJECTIVE_SETUP',
+        priority: 72,
+        text: `${upcoming.label} en cuarenta segundos, empuja y compra.`,
+        reason: `${upcoming.label} aparece en ${upcoming.remainingSec}s y llevas ${currentGold}g sin gastar.`,
+        cooldownSec: 90,
+      });
+    }
+  }
+
+  // 7. STANCE_SHIFT (AGGRESSIVE <-> PASSIVE)
+  const stanceMode = tacticalPlan.playstyleStance?.mode;
+  const lastStanceKey = 'last_stance_mode';
+  const prevStanceVal = (tracker as unknown as Record<string, string | undefined>)[lastStanceKey];
+  if (stanceMode) {
+    if (
+      prevStanceVal &&
+      prevStanceVal !== stanceMode &&
+      ((prevStanceVal === 'AGGRESSIVE' && stanceMode === 'PASSIVE') ||
+        (prevStanceVal === 'PASSIVE' && stanceMode === 'AGGRESSIVE'))
+    ) {
+      emitEvent({
+        id: `stance_${stanceMode}`,
+        category: 'STANCE_SHIFT',
+        priority: 68,
+        text:
+          stanceMode === 'PASSIVE'
+            ? 'Cambia a pasivo, protege vida.'
+            : 'Ventaja tuya, juega agresivo.',
+        reason: tacticalPlan.playstyleStance?.reason || `Transición ${prevStanceVal} → ${stanceMode}.`,
+        cooldownSec: 45,
+      });
+    }
+    (tracker as unknown as Record<string, string | undefined>)[lastStanceKey] = stanceMode;
+  }
+
+  return events.sort((a, b) => b.priority - a.priority);
+}
+
 export function buildGameMathSnapshot(
   liveData: LiveGameData,
   patchService: PatchSyncService,
@@ -3481,6 +3818,16 @@ export function buildGameMathSnapshot(
 
   const threatAnalysis = computeThreatAnalysis(liveData, patchService);
   const laneDeltas = computeLanePowerDeltas(liveData, patchService, myRole);
+  const directLaneOpponent = laneDeltas.find((l) => l.role === myRole)?.enemyChampion ?? null;
+  const opponentArchetype = directLaneOpponent
+    ? classifyLaneOpponentArchetype(directLaneOpponent, patchService)
+    : undefined;
+  const opggMatchup =
+    directLaneOpponent && opggService
+      ? opggService.getMatchupGuide(me.championName, directLaneOpponent, myRole)
+      : null;
+
+  const decisionNotes: DecisionNote[] = [];
   const towerState = computeTowerState(liveData);
   const championSpells = patchService.getChampionSpells(me.championName);
   const skillPlan = buildSkillOrderPlan(
@@ -3491,8 +3838,22 @@ export function buildGameMathSnapshot(
     championSpells,
     spentSkillHistory,
     opggBuild?.skillOrder,
+    directLaneOpponent ?? undefined,
+    opponentArchetype,
+    opggMatchup?.skillOrder,
   );
-  const buildRoute = computeBuildRoute(liveData, patchService, myRole, threatAnalysis, opggBuild);
+  if (skillPlan.matchupNote) {
+    decisionNotes.push({
+      kind: 'SKILLS',
+      title: skillPlan.sourceLabel ?? 'Habilidades Matchup',
+      detail: skillPlan.matchupNote,
+    });
+  }
+  const buildRoute = computeBuildRoute(liveData, patchService, myRole, threatAnalysis, opggBuild, {
+    opponentChampion: directLaneOpponent ?? undefined,
+    opggMatchup,
+    decisionNotesOut: decisionNotes,
+  });
   const earlyMidLateBuild = computeEarlyMidLateBuild(buildRoute, liveData, patchService, myRole, threatAnalysis);
   const buildAlternatives = computeBuildAlternatives({
     liveData,
@@ -3539,6 +3900,29 @@ export function buildGameMathSnapshot(
     tacticalPlan.voiceCue = objectiveVoiceAlert;
   }
 
+  const tacticalVoiceEvents = computeDynamicTacticalEvents({
+    liveData,
+    me,
+    myRole,
+    laneDeltas,
+    gankRisk,
+    objectiveTimers,
+    tacticalPlan,
+    patchService,
+    tracker,
+  });
+  for (const ev of tacticalVoiceEvents) {
+    decisionNotes.push({
+      kind: 'RADAR',
+      title: ev.category,
+      detail: ev.reason,
+      metrics: { priority: ev.priority, gameTimeSec: ev.gameTimeSec },
+    });
+  }
+  if (tacticalVoiceEvents.length > 0 && !tacticalPlan.shouldBackNow) {
+    tacticalPlan.voiceCue = tacticalVoiceEvents[0].text;
+  }
+
   const recentObjectives = (liveData.events?.Events ?? [])
     .filter((ev) => ['DragonKill', 'BaronKill', 'HeraldKill', 'HordeKill', 'TurretKilled'].includes(ev.EventName))
     .slice(-4)
@@ -3573,7 +3957,10 @@ export function buildGameMathSnapshot(
     objectiveTimers,
     baronBuff,
     matchupPlan,
+    directLaneOpponent,
     lobbyScouting,
+    tacticalVoiceEvents,
+    decisionNotes,
     tacticalPlan,
     skillPlan,
     buildRoute,
@@ -4739,6 +5126,15 @@ export function analyzeDraftComposition(
       .filter((s) => s.championId > 0)
       .filter((s) => HEAVY_SHIELD_CHAMPS.has(normKey(s.championName))).length >= 2;
 
+  const opponentName = likelyLaneEnemy?.championName;
+  const opponentArchetype = opponentName
+    ? classifyLaneOpponentArchetype(opponentName, patchService)
+    : undefined;
+  const opggMatchup =
+    opponentName && opggService
+      ? opggService.getMatchupGuide(champSelect.localChampionName, opponentName, myRole)
+      : null;
+
   const setup = buildChampionRuneAndItemSetup(
     {
       championName: champSelect.localChampionName,
@@ -4750,6 +5146,9 @@ export function analyzeDraftComposition(
       enemyTankCount,
       enemyHasShields,
       opggBuild: opggLocalBuild,
+      opggMatchup,
+      opponentChampion: opponentName,
+      opponentArchetype,
     },
     patchService,
   );
@@ -4762,6 +5161,9 @@ export function analyzeDraftComposition(
     patchService.getChampionSpells(champSelect.localChampionName),
     undefined,
     opggLocalBuild?.skillOrder,
+    opponentName,
+    opponentArchetype,
+    opggMatchup?.skillOrder,
   );
 
   return {

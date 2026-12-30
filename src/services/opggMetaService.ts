@@ -15,6 +15,21 @@ export interface OpggLaneMetaEntry {
   rank: number;
 }
 
+export interface OpggMatchupGuide {
+  championName: string;
+  opponentName: string;
+  role: Role;
+  fetchedAt: string;
+  winRatePct?: number;
+  starterIds?: number[];
+  bootsId?: number;
+  coreItemIds?: number[];
+  runePage?: OpggChampionBuild['runePage'];
+  skillOrder?: SkillKey[];
+  summonerSpellIds?: [number, number] | null;
+  tips?: string[];
+}
+
 export interface OpggChampionBuild {
   championName: string;
   role: Role;
@@ -269,9 +284,110 @@ function toNumArray(val: unknown): number[] {
   return val.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0);
 }
 
+/**
+ * Selects the best variant from an OP.GG list using winrate weighted by sample size,
+ * discarding tiny samples when solid alternatives exist (Lolalytics-style).
+ */
+export function pickBestVariantByWinrate(
+  items: unknown[],
+  schemas: Record<string, string[]>,
+  minPlay = 80,
+): Record<string, unknown> | null {
+  const objs = items
+    .map((x) => ctorToObject(x, schemas) ?? (x && typeof x === 'object' ? (x as Record<string, unknown>) : null))
+    .filter((o): o is Record<string, unknown> => Boolean(o));
+  if (objs.length === 0) return null;
+
+  const scored = objs.map((o, idx) => {
+    const play = Number(o.play ?? 0);
+    const winRaw = Number(o.win ?? 0);
+    const hasStats = Number.isFinite(play) && play > 0 && Number.isFinite(winRaw) && winRaw >= 0;
+    const wrPct = hasStats ? (winRaw <= 1 && winRaw > 0 ? winRaw * 100 : (winRaw / play) * 100) : 50;
+    const score = hasStats
+      ? wrPct + Math.min(2.5, Math.log10(Math.max(10, play)) * 0.7)
+      : 50 - idx * 0.01;
+    return { o, play, score, hasStats, idx };
+  });
+
+  const qualified = scored.filter((s) => s.hasStats && s.play >= minPlay);
+  const pool = qualified.length > 0 ? qualified : scored;
+  pool.sort((a, b) => b.score - a.score || b.play - a.play || a.idx - b.idx);
+  return pool[0]?.o ?? objs[0];
+}
+
+function scoreVariantList(
+  items: unknown[],
+  schemas: Record<string, string[]>,
+  minPlay = 80,
+): Array<Record<string, unknown>> {
+  const objs = items
+    .map((x) => ctorToObject(x, schemas) ?? (x && typeof x === 'object' ? (x as Record<string, unknown>) : null))
+    .filter((o): o is Record<string, unknown> => Boolean(o));
+  return objs
+    .map((o, idx) => {
+      const play = Number(o.play ?? 0);
+      const winRaw = Number(o.win ?? 0);
+      const hasStats = Number.isFinite(play) && play > 0 && Number.isFinite(winRaw) && winRaw >= 0;
+      const wrPct = hasStats ? (winRaw <= 1 && winRaw > 0 ? winRaw * 100 : (winRaw / play) * 100) : 50;
+      const qualified = hasStats && play >= minPlay;
+      const score = qualified
+        ? wrPct + Math.min(2.5, Math.log10(Math.max(10, play)) * 0.7)
+        : 45 + (hasStats ? wrPct * 0.05 : 0) - idx * 0.05;
+      return { o, score, play, idx };
+    })
+    .sort((a, b) => b.score - a.score || b.play - a.play || a.idx - b.idx)
+    .map((x) => x.o);
+}
+
+function parseOpggRuneObj(runesObj: Record<string, unknown> | null): OpggChampionBuild['runePage'] {
+  if (!runesObj) return null;
+  const primaryStyleId = Number(runesObj.primary_page_id ?? 0);
+  const subStyleId = Number(runesObj.secondary_page_id ?? 0);
+  const selectedPerkIds = [
+    ...toNumArray(runesObj.primary_rune_ids),
+    ...toNumArray(runesObj.secondary_rune_ids),
+    ...toNumArray(runesObj.stat_mod_ids),
+  ];
+  if (primaryStyleId > 0 && subStyleId > 0 && selectedPerkIds.length === 9) {
+    return { primaryStyleId, subStyleId, selectedPerkIds };
+  }
+  return null;
+}
+
+function parseOpggSkillArray(val: unknown): SkillKey[] {
+  if (!Array.isArray(val)) return [];
+  return val
+    .map((s) => String(s).toUpperCase().trim())
+    .filter((s): s is SkillKey => s === 'Q' || s === 'W' || s === 'E' || s === 'R');
+}
+
+function extractMatchupTips(dataObj: Record<string, unknown>, schemas: Record<string, string[]>): string[] {
+  const tips: string[] = [];
+  const pushTip = (v: unknown) => {
+    if (typeof v === 'string') {
+      const cleaned = v.replace(/\s+/g, ' ').trim();
+      if (cleaned.length >= 6 && cleaned.length <= 240 && !tips.includes(cleaned)) {
+        tips.push(cleaned);
+      }
+    } else if (Array.isArray(v)) {
+      for (const item of v) pushTip(item);
+    } else if (v && typeof v === 'object') {
+      const obj = ctorToObject(v, schemas) ?? (v as Record<string, unknown>);
+      for (const k of ['tip', 'summary', 'description', 'advice', 'text', 'title', 'content']) {
+        if (k in obj) pushTip(obj[k]);
+      }
+    }
+  };
+  for (const field of ['tips', 'guide', 'matchup_tips', 'summary', 'laning_tips', 'strategy']) {
+    if (field in dataObj) pushTip(dataObj[field]);
+  }
+  return tips.slice(0, 6);
+}
+
 export class OpggMetaService {
   private readonly cacheDir = path.join(config.dataDir, 'opgg-cache');
   private readonly buildsDir = path.join(config.dataDir, 'opgg-cache', 'builds');
+  private readonly matchupsDir = path.join(config.dataDir, 'opgg-cache', 'matchups');
   private readonly laneMetaPath = path.join(config.dataDir, 'opgg-cache', 'lane-meta.json');
 
   private laneMetaByRole: Record<'TOP' | 'JUNGLE' | 'MIDDLE' | 'BOTTOM' | 'UTILITY', OpggLaneMetaEntry[]> = {
@@ -285,6 +401,9 @@ export class OpggMetaService {
   private buildsByKey = new Map<string, OpggChampionBuild>();
   private buildFetchInFlight = new Set<string>();
   private buildFailedUntil = new Map<string, number>();
+  private matchupsByKey = new Map<string, OpggMatchupGuide>();
+  private matchupFetchInFlight = new Set<string>();
+  private matchupFailedUntil = new Map<string, number>();
   private metaSyncInFlight = false;
 
   isLiveMetaLoaded(): boolean {
@@ -325,6 +444,142 @@ export class OpggMetaService {
     if (cached) return cached;
     void this.ensureChampionBuildLoaded(championName, role);
     return null;
+  }
+
+  private matchupKey(championName: string, opponentName: string, role: Role): string {
+    return `${normKey(championName)}_vs_${normKey(opponentName)}_${role}`;
+  }
+
+  hasMatchupGuide(championName: string, opponentName: string, role: Role): boolean {
+    if (!championName || !opponentName || championName === 'Sin elegir' || role === 'UNKNOWN') return false;
+    return this.matchupsByKey.has(this.matchupKey(championName, opponentName, role));
+  }
+
+  getMatchupGuide(championName: string, opponentName: string, role: Role): OpggMatchupGuide | null {
+    if (!championName || !opponentName || championName === 'Sin elegir' || role === 'UNKNOWN') return null;
+    return this.matchupsByKey.get(this.matchupKey(championName, opponentName, role)) ?? null;
+  }
+
+  async ensureMatchupGuideLoaded(
+    championName: string,
+    opponentName: string,
+    role: Role,
+  ): Promise<OpggMatchupGuide | null> {
+    if (!championName || !opponentName || championName === 'Sin elegir' || role === 'UNKNOWN') return null;
+    const key = this.matchupKey(championName, opponentName, role);
+    const existing = this.matchupsByKey.get(key);
+    if (existing) return existing;
+    if (this.matchupFetchInFlight.has(key)) return null;
+    const failedUntil = this.matchupFailedUntil.get(key) ?? 0;
+    if (Date.now() < failedUntil) return null;
+
+    this.matchupFetchInFlight.add(key);
+    const cacheFile = path.join(this.matchupsDir, `${key}.json`);
+    try {
+      // 1. Check disk cache
+      try {
+        const rawDisk = await fs.readFile(cacheFile, 'utf8');
+        const cached = JSON.parse(rawDisk) as OpggMatchupGuide;
+        if (cached?.championName && Date.now() - new Date(cached.fetchedAt).getTime() < CACHE_TTL_MS) {
+          this.matchupsByKey.set(key, cached);
+          this.matchupFailedUntil.delete(key);
+          return cached;
+        }
+      } catch {
+        // Cache miss
+      }
+
+      const opggPos = ROLE_TO_OPGG[role];
+      if (!opggPos) {
+        this.matchupFailedUntil.set(key, Date.now() + FAILED_BUILD_RETRY_MS);
+        return null;
+      }
+
+      const text = await this.callMcpTool('lol_get_lane_matchup_guide', {
+        champion: toOpggChampionEnum(championName),
+        opponent_champion: toOpggChampionEnum(opponentName),
+        position: opggPos,
+        lang: config.lolLang,
+      });
+      if (!text) {
+        this.matchupFailedUntil.set(key, Date.now() + FAILED_BUILD_RETRY_MS);
+        return null;
+      }
+
+      let schemas: Record<string, string[]> = {};
+      let dataObj: Record<string, unknown> | null = null;
+      try {
+        const trimmed = text.trim();
+        if (trimmed.startsWith('{')) {
+          const parsedJson = JSON.parse(trimmed) as Record<string, unknown>;
+          const inner = parsedJson.data;
+          dataObj = inner && typeof inner === 'object' ? (inner as Record<string, unknown>) : parsedJson;
+        } else {
+          const parsed = parseOpggConstructorText(text);
+          schemas = parsed.schemas;
+          const rootObj = ctorToObject(parsed.root, schemas);
+          dataObj = ctorToObject(rootObj?.data, schemas) ?? rootObj;
+        }
+      } catch {
+        dataObj = null;
+      }
+
+      if (!dataObj) {
+        this.matchupFailedUntil.set(key, Date.now() + FAILED_BUILD_RETRY_MS);
+        return null;
+      }
+
+      const resolveFieldObj = (val: unknown): Record<string, unknown> | null => {
+        if (Array.isArray(val)) return pickBestVariantByWinrate(val, schemas, 30);
+        return ctorToObject(val, schemas) ?? (val && typeof val === 'object' ? (val as Record<string, unknown>) : null);
+      };
+
+      const starterObj = resolveFieldObj(dataObj.starter_items);
+      const bootsObj = resolveFieldObj(dataObj.boots);
+      const coreObj = resolveFieldObj(dataObj.core_items);
+      const runesObj = resolveFieldObj(dataObj.runes);
+      const skillsObj = resolveFieldObj(dataObj.skills);
+      const spellsObj = resolveFieldObj(dataObj.summoner_spells);
+
+      const rawWr = Number(dataObj.win_rate ?? dataObj.my_win_rate ?? NaN);
+      const winRatePct = Number.isFinite(rawWr) && rawWr > 0
+        ? Number((rawWr <= 1 ? rawWr * 100 : rawWr).toFixed(1))
+        : undefined;
+      const starterIds = toNumArray(starterObj?.ids);
+      const bootsArr = toNumArray(bootsObj?.ids);
+      const coreItemIds = toNumArray(coreObj?.ids);
+      const runePage = parseOpggRuneObj(runesObj);
+      const skillOrder = parseOpggSkillArray(skillsObj?.order ?? dataObj.skill_order);
+      const spellIds = toNumArray(spellsObj?.ids);
+      const summonerSpellIds: [number, number] | null = spellIds.length >= 2 ? [spellIds[0], spellIds[1]] : null;
+      const tips = extractMatchupTips(dataObj, schemas);
+
+      const guide: OpggMatchupGuide = {
+        championName,
+        opponentName,
+        role,
+        fetchedAt: new Date().toISOString(),
+        ...(winRatePct !== undefined ? { winRatePct } : {}),
+        ...(starterIds.length > 0 ? { starterIds } : {}),
+        ...(bootsArr[0] ? { bootsId: bootsArr[0] } : {}),
+        ...(coreItemIds.length > 0 ? { coreItemIds } : {}),
+        ...(runePage ? { runePage } : {}),
+        ...(skillOrder.length > 0 ? { skillOrder } : {}),
+        ...(summonerSpellIds ? { summonerSpellIds } : {}),
+        ...(tips.length > 0 ? { tips } : {}),
+      };
+
+      this.matchupsByKey.set(key, guide);
+      this.matchupFailedUntil.delete(key);
+      await fs.mkdir(this.matchupsDir, { recursive: true });
+      await fs.writeFile(cacheFile, JSON.stringify(guide, null, 2), 'utf8');
+      return guide;
+    } catch {
+      this.matchupFailedUntil.set(key, Date.now() + FAILED_BUILD_RETRY_MS);
+      return null;
+    } finally {
+      this.matchupFetchInFlight.delete(key);
+    }
   }
 
   private async callMcpTool(name: string, args: Record<string, unknown>, timeoutMs = 5500): Promise<string | null> {
@@ -526,12 +781,15 @@ export class OpggMetaService {
         return null;
       }
 
-      const starterObj = ctorToObject(dataObj.starter_items, schemas);
-      const bootsObj = ctorToObject(dataObj.boots, schemas);
-      const coreObj = ctorToObject(dataObj.core_items, schemas);
-      const runesObj = ctorToObject(dataObj.runes, schemas);
-      const skillsObj = ctorToObject(dataObj.skills, schemas);
-      const spellsObj = ctorToObject(dataObj.summoner_spells, schemas);
+      const resolveBestObj = (val: unknown, minPlay = 80): Record<string, unknown> | null =>
+        Array.isArray(val) ? pickBestVariantByWinrate(val, schemas, minPlay) : ctorToObject(val, schemas);
+
+      const starterObj = resolveBestObj(dataObj.starter_items, 80);
+      const bootsObj = resolveBestObj(dataObj.boots, 80);
+      const coreObj = resolveBestObj(dataObj.core_items, 80);
+      const runesObj = resolveBestObj(dataObj.runes, 80);
+      const skillsObj = resolveBestObj(dataObj.skills, 80);
+      const spellsObj = resolveBestObj(dataObj.summoner_spells, 80);
 
       const fourthArr = Array.isArray(dataObj.fourth_items) ? dataObj.fourth_items : [];
       const fifthArr = Array.isArray(dataObj.fifth_items) ? dataObj.fifth_items : [];
@@ -542,31 +800,15 @@ export class OpggMetaService {
       const bootsIds = toNumArray(bootsObj?.ids);
       const coreItemIds = toNumArray(coreObj?.ids);
 
-      const fourthItemIds = fourthArr
-        .flatMap((x) => toNumArray(ctorToObject(x, schemas)?.ids))
+      const fourthItemIds = scoreVariantList(fourthArr, schemas, 80)
+        .flatMap((o) => toNumArray(o.ids))
         .filter((id, idx, arr) => arr.indexOf(id) === idx);
-      const fifthItemIds = fifthArr
-        .flatMap((x) => toNumArray(ctorToObject(x, schemas)?.ids))
+      const fifthItemIds = scoreVariantList(fifthArr, schemas, 80)
+        .flatMap((o) => toNumArray(o.ids))
         .filter((id, idx, arr) => arr.indexOf(id) === idx);
 
-      let runePage: OpggChampionBuild['runePage'] = null;
-      if (runesObj) {
-        const primaryStyleId = Number(runesObj.primary_page_id ?? 0);
-        const subStyleId = Number(runesObj.secondary_page_id ?? 0);
-        const selectedPerkIds = [
-          ...toNumArray(runesObj.primary_rune_ids),
-          ...toNumArray(runesObj.secondary_rune_ids),
-          ...toNumArray(runesObj.stat_mod_ids),
-        ];
-        if (primaryStyleId > 0 && subStyleId > 0 && selectedPerkIds.length === 9) {
-          runePage = { primaryStyleId, subStyleId, selectedPerkIds };
-        }
-      }
-
-      const rawSkills = Array.isArray(skillsObj?.order) ? skillsObj.order : [];
-      const skillOrder = rawSkills
-        .map((s) => String(s).toUpperCase().trim())
-        .filter((s): s is SkillKey => s === 'Q' || s === 'W' || s === 'E' || s === 'R');
+      const runePage = parseOpggRuneObj(runesObj);
+      const skillOrder = parseOpggSkillArray(skillsObj?.order);
 
       const spellIds = toNumArray(spellsObj?.ids);
       const summonerSpellIds: [number, number] | null =

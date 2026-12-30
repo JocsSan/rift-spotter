@@ -1,7 +1,7 @@
 import { getMetaChampion } from '../data/metaChampionStats.js';
-import type { OpggChampionBuild } from '../services/opggMetaService.js';
+import type { OpggChampionBuild, OpggMatchupGuide } from '../services/opggMetaService.js';
 import type { PatchSyncService } from '../services/patchSync.js';
-import type { LcuItemSetBlock, LcuRunePagePayload, Role } from '../types/lol.js';
+import type { LcuItemSetBlock, LcuRunePagePayload, MatchupArchetype, Role } from '../types/lol.js';
 import { deduplicateExclusiveItemList, hasMutualExclusivityConflict } from './itemExclusivity.js';
 
 export interface ChampSetupContext {
@@ -14,7 +14,53 @@ export interface ChampSetupContext {
   enemyTankCount?: number;
   enemyHasShields?: boolean;
   opggBuild?: OpggChampionBuild | null;
+  opggMatchup?: OpggMatchupGuide | null;
+  opponentChampion?: string;
+  opponentArchetype?: MatchupArchetype;
   ownedItemIds?: number[];
+}
+
+const RANGED_POKE_OPPONENTS = new Set([
+  'teemo', 'quinn', 'vayne', 'kayle', 'jayce', 'kennen', 'gnar', 'cassiopeia',
+  'azir', 'viktor', 'xerath', 'lux', 'velkoz', 'ziggs', 'syndra', 'brand',
+  'caitlyn', 'ashe', 'ezreal', 'varus', 'hwei', 'karma', 'aurora', 'smolder',
+  'heimerdinger', 'orianna', 'twitch', 'jinx', 'jhin', 'aphelios', 'missfortune',
+  'sivir', 'tristana', 'kaisa', 'lucian', 'draven', 'zeri', 'kogmaw', 'kalista',
+  'corki', 'akshan', 'neeko', 'malzahar', 'zoe', 'anivia', 'ryze', 'taliyah',
+  'senna', 'mel', 'lissandra', 'ahri', 'swain', 'vladimir',
+]);
+
+const MELEE_ALL_IN_OPPONENTS = new Set([
+  'darius', 'renekton', 'riven', 'pantheon', 'jax', 'fiora', 'irelia', 'yasuo',
+  'yone', 'sett', 'olaf', 'tryndamere', 'kled', 'aatrox', 'camille', 'ambessa',
+  'talon', 'zed', 'fizz', 'qiyana', 'warwick', 'briar', 'masteryi', 'maestroyi',
+  'rengar', 'khazix', 'katarina', 'akali', 'sylas', 'ekko', 'garen', 'mordekaiser',
+  'illaoi', 'volibear', 'trundle', 'urgot', 'nasus', 'vi', 'nocturne', 'leesin',
+]);
+
+const MELEE_TANK_OPPONENTS = new Set([
+  'ornn', 'malphite', 'sion', 'maokai', 'chogath', 'shen', 'drmundo', 'tahmkench',
+  'zac', 'sejuani', 'amumu', 'ksante', 'poppy', 'nautilus', 'leona', 'alistar',
+  'braum', 'thresh', 'rell', 'rammus', 'skarn', 'skarner', 'galio',
+]);
+
+const SLOW_KITE_BRUISERS = new Set(['darius', 'nasus', 'sett', 'mordekaiser', 'garen', 'ashe', 'singed', 'olaf']);
+const HEAL_JUGGERNAUTS = new Set(['darius', 'aatrox', 'warwick', 'illaoi', 'drmundo', 'fiora', 'irelia', 'vladimir', 'briar']);
+const DUEL_PRESSURE_TOPS = new Set(['gangplank', 'riven', 'fiora', 'camille', 'sett', 'garen', 'jax', 'renekton', 'darius', 'olaf', 'pantheon']);
+
+export function classifyLaneOpponentArchetype(
+  opponentChampion: string | undefined,
+  patchService: PatchSyncService,
+): MatchupArchetype {
+  if (!opponentChampion || opponentChampion === 'Sin elegir') return 'STANDARD';
+  const k = norm(opponentChampion);
+  if (RANGED_POKE_OPPONENTS.has(k)) return 'RANGED_POKE';
+  if (MELEE_ALL_IN_OPPONENTS.has(k)) return 'MELEE_ALL_IN';
+  if (MELEE_TANK_OPPONENTS.has(k)) return 'MELEE_TANK';
+  const tags = patchService.getChampionTags(opponentChampion);
+  if (tags.isTank) return 'MELEE_TANK';
+  if (tags.damageProfile === 'AP') return 'BURST_MAGE';
+  return 'STANDARD';
 }
 
 export interface OrderedChampionBuildPlan {
@@ -40,6 +86,7 @@ export interface GeneratedChampSetup {
   runePage: LcuRunePagePayload;
   buildPlan: OrderedChampionBuildPlan;
   recommendedSpells: RecommendedSummonerSpells;
+  decisionNotes?: string[];
   itemSet: {
     title: string;
     blocks: LcuItemSetBlock[];
@@ -200,6 +247,27 @@ export function recommendSummonerSpells(ctx: ChampSetupContext): RecommendedSumm
   if (ctx.enemyHeavyCc && (ctx.role === 'BOTTOM' || ctx.role === 'MIDDLE')) {
     return { spell1Id: 4, spell2Id: 1, label: 'Destello (D) + Limpiar (F · vs CC)' };
   }
+  const matchupSpells = ctx.opggMatchup?.summonerSpellIds;
+  if (matchupSpells) {
+    const [s1, s2] = matchupSpells;
+    const spell1Id = s2 === 4 ? s2 : s1;
+    const spell2Id = s2 === 4 ? s1 : s2;
+    const l1 = SPELL_LABELS[spell1Id] ?? `Hechizo ${spell1Id}`;
+    const l2 = SPELL_LABELS[spell2Id] ?? `Hechizo ${spell2Id}`;
+    return { spell1Id, spell2Id, label: `${l1} (D) + ${l2} (F · vs ${ctx.opponentChampion ?? 'Matchup'})` };
+  }
+  const key = norm(ctx.championName);
+  const oppKey = ctx.opponentChampion ? norm(ctx.opponentChampion) : '';
+  // TOP 1v1 duel-pressure Ignite override vs healing juggernauts when no matchup guide locks TP
+  if (
+    ctx.role === 'TOP' &&
+    DUEL_PRESSURE_TOPS.has(key) &&
+    oppKey &&
+    HEAL_JUGGERNAUTS.has(oppKey) &&
+    (!ctx.opggBuild?.summonerSpellIds || ctx.opggBuild.summonerSpellIds.includes(14))
+  ) {
+    return { spell1Id: 4, spell2Id: 14, label: `Destello (D) + Ignición (F · vs ${ctx.opponentChampion})` };
+  }
   if (ctx.opggBuild?.summonerSpellIds) {
     const [s1, s2] = ctx.opggBuild.summonerSpellIds;
     // Keep Flash (4) on D by default
@@ -209,7 +277,6 @@ export function recommendSummonerSpells(ctx: ChampSetupContext): RecommendedSumm
     const l2 = SPELL_LABELS[spell2Id] ?? `Hechizo ${spell2Id}`;
     return { spell1Id, spell2Id, label: `${l1} (D) + ${l2} (F)` };
   }
-  const key = norm(ctx.championName);
   // Flash (4) on D, secondary spell on F
   if (ctx.role === 'JUNGLE') {
     return { spell1Id: 4, spell2Id: 11, label: 'Destello (D) + Castigo (F)' };
@@ -251,16 +318,22 @@ export function getOrderedChampionBuildPlan(
   const isPureTank = tags.isTank;
 
   const opgg = ctx.opggBuild ?? null;
+  const matchup = ctx.opggMatchup ?? null;
+  const oppKey = ctx.opponentChampion ? norm(ctx.opponentChampion) : '';
+  const oppArchetype: MatchupArchetype =
+    ctx.opponentArchetype ?? classifyLaneOpponentArchetype(ctx.opponentChampion, patchService);
+  const isMeleeLaner = !isJungle && !isSupport && !RANGED_POKE_OPPONENTS.has(key);
 
-  // 1. Starters (500g) - prefer OP.GG live starter when valid, enforcing strict role invariants
+  // 1. Starters (500g) - prefer OP.GG matchup guide, then melee vs ranged Doran's Shield adaptation, then OP.GG meta
   const JUNGLE_PET_IDS = new Set([1101, 1102, 1103]);
   const LANE_STARTER_IDS = new Set([1054, 1055, 1056, 1082, 1083]);
   const SUPPORT_STARTER_IDS = new Set([3865]);
 
   let starterIds: number[];
+  const validMatchupStarters = (matchup?.starterIds ?? []).filter((id) => patchService.isValidItemId(id));
   const validOpggStarters = (opgg?.starterIds ?? []).filter((id) => patchService.isValidItemId(id));
   if (isJungle) {
-    const jungleFiltered = validOpggStarters.filter(
+    const jungleFiltered = [...validMatchupStarters, ...validOpggStarters].filter(
       (id) => !LANE_STARTER_IDS.has(id) && !SUPPORT_STARTER_IDS.has(id),
     );
     if (jungleFiltered.some((id) => JUNGLE_PET_IDS.has(id))) {
@@ -273,13 +346,20 @@ export function getOrderedChampionBuildPlan(
           : [1101, 2003];
     }
   } else if (isSupport) {
-    const supFiltered = validOpggStarters.filter((id) => !JUNGLE_PET_IDS.has(id));
+    const supFiltered = [...validMatchupStarters, ...validOpggStarters].filter((id) => !JUNGLE_PET_IDS.has(id));
     starterIds = supFiltered.some((id) => SUPPORT_STARTER_IDS.has(id)) ? supFiltered : [3865, 2003, 2003];
   } else {
+    const laneMatchupFiltered = validMatchupStarters.filter(
+      (id) => !JUNGLE_PET_IDS.has(id) && !SUPPORT_STARTER_IDS.has(id),
+    );
     const laneFiltered = validOpggStarters.filter(
       (id) => !JUNGLE_PET_IDS.has(id) && !SUPPORT_STARTER_IDS.has(id),
     );
-    if (laneFiltered.length > 0) {
+    if (laneMatchupFiltered.length > 0) {
+      starterIds = laneMatchupFiltered;
+    } else if (isMeleeLaner && oppArchetype === 'RANGED_POKE' && !isAp) {
+      starterIds = [1054, 2003];
+    } else if (laneFiltered.length > 0) {
       starterIds = laneFiltered;
     } else if (isAp) {
       starterIds = [1056, 2003, 2003];
@@ -290,9 +370,15 @@ export function getOrderedChampionBuildPlan(
     }
   }
 
-  // 2. Boots (threat-adaptive overrides even over OP.GG default boots!)
+  // 2. Boots (threat & matchup-adaptive: respects Swiftness 3009 vs slow/kite bruisers!)
   let bootsId = 3047;
-  if (opgg?.bootsId && patchService.isValidItemId(opgg.bootsId)) {
+  const keepSwiftness =
+    (key === 'gangplank' || key === 'jhin') && (SLOW_KITE_BRUISERS.has(oppKey) || matchup?.bootsId === 3009);
+  if (matchup?.bootsId && patchService.isValidItemId(matchup.bootsId)) {
+    bootsId = matchup.bootsId;
+  } else if (keepSwiftness && patchService.isValidItemId(3009)) {
+    bootsId = 3009;
+  } else if (opgg?.bootsId && patchService.isValidItemId(opgg.bootsId)) {
     bootsId = opgg.bootsId;
   } else if (isSupport && (ENCHANTER_SET.has(key) || ENGAGE_TANK_SET.has(key))) {
     bootsId = ctx.enemyHeavyCc ? 3111 : 3158;
@@ -306,11 +392,11 @@ export function getOrderedChampionBuildPlan(
   } else {
     bootsId = 3047;
   }
-  // Override boots reactively against heavy enemy CC/AP or heavy AD (except ADC Berserker/Swiftness core)
-  if (!isSupport && ctx.role !== 'BOTTOM' && !isAp) {
+  // Override boots reactively against heavy enemy CC/AP or heavy AD (preserving Swiftness vs kite matchups & ADC boots)
+  if (!isSupport && ctx.role !== 'BOTTOM' && !isAp && !keepSwiftness && !matchup?.bootsId) {
     if (ctx.enemyHeavyCc || ctx.enemyHeavyAp) bootsId = 3111;
-    else if (ctx.enemyHeavyAd && bootsId !== 3006) bootsId = 3047;
-  } else if (isAp && ctx.enemyHeavyCc) {
+    else if (ctx.enemyHeavyAd && bootsId !== 3006 && bootsId !== 3009) bootsId = 3047;
+  } else if (isAp && ctx.enemyHeavyCc && !matchup?.bootsId) {
     bootsId = 3111;
   }
 
@@ -584,8 +670,28 @@ export function buildChampionRuneAndItemSetup(
 
   let archetypeLabel = 'Luchador / Jungla AD (Conquistador)';
   let runePage: LcuRunePagePayload;
+  const decisionNotes: string[] = [];
+  const oppArchetype: MatchupArchetype =
+    ctx.opponentArchetype ?? classifyLaneOpponentArchetype(ctx.opponentChampion, patchService);
+  const isMeleeChamp = ctx.role !== 'JUNGLE' && ctx.role !== 'UTILITY' && !RANGED_POKE_OPPONENTS.has(key);
 
-  if (ctx.opggBuild?.runePage && ctx.opggBuild.runePage.selectedPerkIds.length === 9) {
+  if (ctx.opggMatchup?.runePage && ctx.opggMatchup.runePage.selectedPerkIds.length === 9) {
+    const adaptedPerks = [...ctx.opggMatchup.runePage.selectedPerkIds];
+    const adaptNotes: string[] = [];
+    if (ctx.enemyHeavyCc && adaptedPerks[8] !== 5013) {
+      adaptedPerks[8] = 5013;
+      adaptNotes.push('+Tenacidad vs CC');
+    }
+    archetypeLabel = `OP.GG vs ${ctx.opponentChampion ?? 'Matchup'}${adaptNotes.length > 0 ? ` (${adaptNotes.join(' · ')})` : ''}`;
+    decisionNotes.push(`Runas base cargadas del duelo directo OP.GG vs ${ctx.opponentChampion ?? 'rival'}.`);
+    runePage = {
+      name: `Copiloto: ${champLabel}`,
+      primaryStyleId: ctx.opggMatchup.runePage.primaryStyleId,
+      subStyleId: ctx.opggMatchup.runePage.subStyleId,
+      selectedPerkIds: adaptedPerks,
+      current: true,
+    };
+  } else if (ctx.opggBuild?.runePage && ctx.opggBuild.runePage.selectedPerkIds.length === 9) {
     const adaptedPerks = [...ctx.opggBuild.runePage.selectedPerkIds];
     const adaptNotes: string[] = [];
 
@@ -614,6 +720,7 @@ export function buildChampionRuneAndItemSetup(
       adaptNotes.length > 0
         ? `OP.GG Meta (${adaptNotes.join(' · ')})`
         : 'OP.GG Meta Recomendado';
+    decisionNotes.push(`Runas base desde OP.GG (${ctx.role})${adaptNotes.length > 0 ? `: ${adaptNotes.join(', ')}` : ''}.`);
     runePage = {
       name: `Copiloto: ${champLabel}`,
       primaryStyleId: ctx.opggBuild.runePage.primaryStyleId,
@@ -716,11 +823,43 @@ export function buildChampionRuneAndItemSetup(
     };
   }
 
+  // 1v1 Resolve adaptation: Bone Plating (8473) vs Second Wind (8444)
+  if (runePage.primaryStyleId === 8400 || runePage.subStyleId === 8400) {
+    if (oppArchetype === 'RANGED_POKE') {
+      const bpIdx = runePage.selectedPerkIds.indexOf(8473);
+      if (bpIdx >= 0 && bpIdx < 6) {
+        runePage.selectedPerkIds = [...runePage.selectedPerkIds];
+        runePage.selectedPerkIds[bpIdx] = 8444;
+        const note = `+Segundo Aire vs Poke${ctx.opponentChampion ? ` (${ctx.opponentChampion})` : ''}`;
+        archetypeLabel = `${archetypeLabel} · ${note}`;
+        decisionNotes.push(`Cambio 1v1: Coraza Ósea (8473) -> Segundo Aire (8444) contra rival de rango/poke.`);
+      }
+    } else if (oppArchetype === 'MELEE_ALL_IN') {
+      const swIdx = runePage.selectedPerkIds.indexOf(8444);
+      if (swIdx >= 0 && swIdx < 6) {
+        runePage.selectedPerkIds = [...runePage.selectedPerkIds];
+        runePage.selectedPerkIds[swIdx] = 8473;
+        const note = `+Coraza Ósea vs All-In${ctx.opponentChampion ? ` (${ctx.opponentChampion})` : ''}`;
+        archetypeLabel = `${archetypeLabel} · ${note}`;
+        decisionNotes.push(`Cambio 1v1: Segundo Aire (8444) -> Coraza Ósea (8473) contra rival melee explosivo.`);
+      }
+    }
+  }
+
+  if (isMeleeChamp && oppArchetype === 'RANGED_POKE' && buildPlan.starterIds.includes(1054)) {
+    decisionNotes.push(`Starter adaptado: Escudo de Doran (1054) para aguantar poke de ${ctx.opponentChampion ?? 'rango'}.`);
+  }
+  if (buildPlan.bootsId === 3009 && SLOW_KITE_BRUISERS.has(ctx.opponentChampion ? norm(ctx.opponentChampion) : '')) {
+    decisionNotes.push(`Botas de Rapidez (3009) protegidas para kitear ralentizaciones de ${ctx.opponentChampion}.`);
+  }
+  decisionNotes.push(`Hechizos: ${recommendedSpells.label}.`);
+
   return {
     archetypeLabel,
     runePage,
     buildPlan,
     recommendedSpells,
+    decisionNotes,
     itemSet: {
       title: `Rift Spotter: ${champLabel} (${ctx.role === 'UNKNOWN' ? 'Flex' : ctx.role})`,
       blocks,

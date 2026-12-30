@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { buildChampionRuneAndItemSetup } from '../engine/runeAndBuildBuilder.js';
 import { createCopilotServer } from '../server.js';
 import { AiOrchestratorService } from '../services/aiOrchestrator.js';
+import { DecisionAuditLogger } from '../services/decisionAuditLogger.js';
 import { LcuConnectorService } from '../services/lcuConnector.js';
 import { LiveClientMonitorService } from '../services/liveClientMonitor.js';
 import { getDemoScenario } from '../services/mockScenarios.js';
@@ -19,6 +23,7 @@ test('Server REST endpoints work end-to-end across demo scenarios including unif
   const server = createCopilotServer({
     patchService,
     aiOrchestrator,
+    decisionLogger: new DecisionAuditLogger({ persistToDisk: false }),
     port: 0,
   });
 
@@ -271,6 +276,7 @@ test('computeState does not enter an infinite microtask loop when OP.GG build re
     lcuConnector,
     liveMonitor,
     opggService,
+    decisionLogger: new DecisionAuditLogger({ persistToDisk: false }),
     port: 0,
   });
 
@@ -305,6 +311,7 @@ test('POST /api/settings/role overrides champ select role, carries into live gam
   const server = createCopilotServer({
     patchService,
     aiOrchestrator,
+    decisionLogger: new DecisionAuditLogger({ persistToDisk: false }),
     port: 0,
   });
 
@@ -417,6 +424,7 @@ test('Server inherits LCU role into IN_GAME on Auto and re-syncs shop item set w
     lcuConnector,
     liveMonitor,
     opggService,
+    decisionLogger: new DecisionAuditLogger({ persistToDisk: false }),
     port: 0,
   });
 
@@ -498,6 +506,7 @@ test('POST /api/profile/pool/toggle, /api/lcu/preselect-setup (Riot-safe), and /
   const server = createCopilotServer({
     patchService,
     lcuConnector,
+    decisionLogger: new DecisionAuditLogger({ persistToDisk: false }),
     aiOrchestrator: new AiOrchestratorService(patchService, { geminiApiKey: '', ollamaUrl: '' }),
     port: 0,
   });
@@ -602,4 +611,44 @@ test('LcuConnectorService.hoverChampionInChampSelect hovers during PLANNING / pr
     false,
     'Must NOT call /my-selection with fake selectedChampionId',
   );
+});
+
+test('DecisionAuditLogger deduplicates snapshots, persists to temp dir, and REST /api/logs/* expose decisions', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rift-spotter-logs-'));
+  const patchService = new PatchSyncService();
+  patchService.syncPatch = async () => ({ version: patchService.getPatchVersion(), source: 'fallback' });
+  const decisionLogger = new DecisionAuditLogger({ logsDir: tmpDir, persistToDisk: true });
+  const server = createCopilotServer({
+    patchService,
+    decisionLogger,
+    aiOrchestrator: new AiOrchestratorService(patchService, { geminiApiKey: '', ollamaUrl: '' }),
+    port: 0,
+  });
+
+  const port = await server.start(false);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    // Trigger live demo snapshot twice — logger must deduplicate identical build/stance signatures
+    await fetch(`${baseUrl}/api/demo/jungle_midgame`, { method: 'POST' });
+    await fetch(`${baseUrl}/api/demo/jungle_midgame`, { method: 'POST' });
+    await decisionLogger.flush();
+
+    const listRes = await fetch(`${baseUrl}/api/logs/matches`);
+    assert.equal(listRes.status, 200);
+    const listData = (await listRes.json()) as { ok: boolean; matches: Array<{ matchId: string; championName: string; decisionCount: number }> };
+    assert.equal(listData.ok, true);
+    assert.ok(listData.matches.length >= 1, 'Expected at least 1 recorded match log');
+    const firstId = listData.matches[0].matchId;
+
+    const decRes = await fetch(`${baseUrl}/api/logs/decisions?matchId=${encodeURIComponent(firstId)}`);
+    assert.equal(decRes.status, 200);
+    const decData = (await decRes.json()) as { ok: boolean; decisions: Array<{ event: string }> };
+    assert.equal(decData.ok, true);
+    const buildMutations = decData.decisions.filter((d) => d.event === 'BUILD_MUTATION');
+    assert.equal(buildMutations.length, 1, 'Identical consecutive snapshots must deduplicate BUILD_MUTATION to 1 entry');
+    assert.ok(decData.decisions.some((d) => d.event === 'MATCH_START'));
+  } finally {
+    await server.stop();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

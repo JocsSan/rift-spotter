@@ -246,6 +246,65 @@ export interface CandidateItem {
 
 export type SkillKey = 'Q' | 'W' | 'E' | 'R';
 
+export type MatchupArchetype =
+  | 'RANGED_POKE'
+  | 'MELEE_ALL_IN'
+  | 'MELEE_TANK'
+  | 'BURST_MAGE'
+  | 'STANDARD';
+
+export interface TacticalVoiceEvent {
+  id: string;
+  category:
+    | 'JUNGLER_SPOTTED'
+    | 'OVEREXTENDED'
+    | 'ENEMY_MIA'
+    | 'LEVEL_SPIKE_RIVAL'
+    | 'LEVEL_SPIKE_ME'
+    | 'OBJECTIVE_SETUP'
+    | 'STANCE_SHIFT';
+  priority: number;
+  text: string;
+  reason: string;
+  cooldownSec: number;
+  gameTimeSec: number;
+}
+
+export interface DecisionNote {
+  kind: 'BUILD' | 'RUNES' | 'SKILLS' | 'STANCE' | 'RADAR';
+  title: string;
+  detail: string;
+  metrics?: Record<string, number | string | boolean>;
+}
+
+export interface DecisionAuditEntry {
+  timestamp: string;
+  gameTimeSec: number;
+  event:
+    | 'MATCH_START'
+    | 'CHAMP_SELECT_SETUP'
+    | 'BUILD_MUTATION'
+    | 'STANCE_CHANGE'
+    | 'SKILL_ADAPTATION'
+    | 'TACTICAL_VOICE_EVENT'
+    | 'MATCH_END';
+  summary: string;
+  reason?: string;
+  metrics?: Record<string, number | string | boolean | null>;
+  notes?: DecisionNote[];
+}
+
+export interface MatchAuditLogSummary {
+  matchId: string;
+  startedAt: string;
+  endedAt?: string;
+  championName: string;
+  role: Role;
+  opponentChampion?: string | null;
+  finalKda?: string;
+  decisionCount: number;
+}
+
 export interface ChampionSpellMeta {
   key: SkillKey;
   id: string;
@@ -269,6 +328,8 @@ export interface SkillOrderPlan {
   recommendNowAbilityName: string | null;
   recommendNowText: string;
   adaptedFromMistake?: boolean;
+  matchupNote?: string;
+  sourceLabel?: string;
   spells?: ChampionSpellMeta[];
   currentRanks: Record<SkillKey, number>;
   levels1to18: SkillLevelStep[];
@@ -335,6 +396,30 @@ export interface LiveTrackerContext {
   backCount?: number;
   /** Memoria de histéresis de la postura (se reinicia al cambiar de campeón o partida). */
   stanceMemory?: StanceMemory;
+  /** Telemetría móvil (~30s) para eventos tácticos en vivo (ΔCS, sobreextensión, MIA, picos). */
+  telemetry?: {
+    championName: string;
+    lastGameTimeSec: number;
+    myCsSamples: Array<{ t: number; cs: number; hpRatio: number; manaRatio: number }>;
+    enemySnapshots: Record<
+      string,
+      {
+        championName: string;
+        role: Role;
+        lastCs: number;
+        lastCsChangedAt: number;
+        lastItemGold: number;
+        lastItemChangedAt: number;
+        lastLevel: number;
+        wasDead: boolean;
+      }
+    >;
+    myPrevLevel: number;
+    rivalPrevLevel: number;
+    lastSpottedJglAt: number;
+    lastSpottedJglCs: number;
+    firedEventCooldowns: Record<string, number>;
+  };
 }
 
 export interface AllyGankWindow {
@@ -498,7 +583,10 @@ export interface GameMathSnapshot {
   objectiveTimers?: ObjectiveTimerEntry[];
   baronBuff?: BaronBuffState | null;
   matchupPlan?: MatchupLevelPlan | null;
+  directLaneOpponent?: string | null;
   lobbyScouting?: LobbyScoutEntry[];
+  tacticalVoiceEvents?: TacticalVoiceEvent[];
+  decisionNotes?: DecisionNote[];
   tacticalPlan: GlanceableTacticalPlan;
   skillPlan: SkillOrderPlan;
   buildRoute: BuildRouteStep[];
